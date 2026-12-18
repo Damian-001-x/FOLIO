@@ -1,0 +1,252 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-canvas: #faf7f2;
+  --bg-surface: #ffffff;
+  --bg-elevated: #fdfbf8;
+  --bg-subtle: #f2ece2;
+  --bg-paper: #fffdf9;
+  --text-primary: #1d1a16;
+  --text-secondary: #4e463d;
+  --text-muted: #7b7063;
+  --border-default: #e6ddd0;
+  --border-strong: #d3c6b4;
+  --accent: #9a342d;
+  --accent-hover: #822923;
+  --accent-soft: rgba(154, 52, 45, 0.1);
+  --accent-ink: #ffffff;
+  --brass: #a87528;
+  --brass-soft: rgba(168, 117, 40, 0.12);
+  --sage: #2e6a4f;
+  --sage-soft: rgba(46, 106, 79, 0.12);
+  --danger: #b42318;
+  --danger-soft: rgba(180, 35, 24, 0.1);
+  --scrollbar-thumb: rgba(110, 96, 80, 0.25);
+  color-scheme: light;
+}
+
+.dark {
+  --bg-canvas: #12110f;
+  --bg-surface: #1a1916;
+  --bg-elevated: #211f1b;
+  --bg-subtle: #282520;
+  --bg-paper: #181714;
+  --text-primary: #f0ebe2;
+  --text-secondary: #c2b8aa;
+  --text-muted: #8b8275;
+  --border-default: #2e2a24;
+  --border-strong: #413c33;
+  --accent: #d49e4c;
+  --accent-hover: #e2af62;
+  --accent-soft: rgba(212, 158, 76, 0.15);
+  --accent-ink: #12110f;
+  --brass: #c98f3c;
+  --brass-soft: rgba(201, 143, 60, 0.14);
+  --sage: #5ea982;
+  --sage-soft: rgba(94, 169, 130, 0.15);
+  --danger: #e26a5e;
+  --danger-soft: rgba(226, 106, 94, 0.14);
+  --scrollbar-thumb: rgba(220, 205, 180, 0.2);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+/* Refined editorial scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Subtle paper grain on manuscript sheets */
+.paper-grain {
+  background-image: radial-gradient(rgba(120, 100, 75, 0.03) 1px, transparent 0);
+  background-size: 20px 20px;
+}
+
+.drop-cap::first-letter {
+  font-family: 'Cormorant Garamond', 'EB Garamond', Georgia, serif;
+  float: left;
+  font-size: 3.4em;
+  line-height: 0.82;
+  padding-right: 0.12em;
+  padding-top: 0.06em;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+/* Smooth focus rings */
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes shimmerSweep {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes cardReveal {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pulseRing {
+  0% {
+    box-shadow: 0 0 0 0 rgba(154, 52, 45, 0.35);
+  }
+  70% {
+    box-shadow: 0 0 0 9px rgba(154, 52, 45, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(154, 52, 45, 0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-float-slow {
+  animation: floatSlow 5.5s ease-in-out infinite;
+}
+
+.animate-card-reveal {
+  animation: cardReveal 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 2.1s infinite;
+}
+
+.ai-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--bg-subtle) 0%,
+    var(--accent-soft) 50%,
+    var(--bg-subtle) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmerSweep 1.6s linear infinite;
+}
+
+/* Tactile corkboard surface pattern */
+.corkboard-surface {
+  background-color: var(--bg-subtle);
+  background-image:
+    radial-gradient(rgba(120, 90, 56, 0.09) 1.2px, transparent 1.2px),
+    radial-gradient(rgba(168, 117, 40, 0.05) 1px, transparent 1px);
+  background-size: 22px 22px;
+  background-position: 0 0, 11px 11px;
+}
+
+.dark .corkboard-surface {
+  background-image:
+    radial-gradient(rgba(212, 158, 76, 0.07) 1.2px, transparent 1.2px),
+    radial-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+}
+
+/* Refined hover lift for index cards & studio panels */
+.tactile-card {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.2s ease;
+}
+.tactile-card:hover {
+  transform: translateY(-2.5px);
+  box-shadow: 0 12px 28px -12px rgba(29, 26, 22, 0.18);
+}
+.dark .tactile-card:hover {
+  box-shadow: 0 14px 32px -12px rgba(0, 0, 0, 0.52);
+}
+
+/* Drop indicator glow during drag-and-drop */
+.drop-target-active {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 8px 24px -10px var(--accent-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-float-slow,
+  .animate-card-reveal,
+  .animate-pulse-ring,
+  .ai-shimmer {
+    animation: none !important;
+  }
+  .tactile-card {
+    transition: none !important;
+  }
+}
+
+/* Print-ready book galley CSS */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
