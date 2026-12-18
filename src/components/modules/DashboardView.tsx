@@ -1,0 +1,385 @@
+import React, { useMemo } from 'react';
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  CartesianGrid,
+} from 'recharts';
+import {
+  Feather,
+  Users,
+  CheckCircle2,
+  MessageSquareText,
+  Sparkles,
+  SpellCheck,
+  ArrowUpRight,
+  Clock,
+  BookOpen,
+} from 'lucide-react';
+import { useAppStore, useActiveBook } from '../../store/useAppStore';
+import { useStudioToolsStore } from '../../store/useStudioToolsStore';
+import { STUDIO_ASSETS } from '../../data/embeddedAssets';
+import { BookJacketPreview } from '../studio/BookJacketPreview';
+import { countWords, getCharacterDisplayName, STAGE_COLOR_MAP, STAGE_LABEL_MAP } from '../../data/seedData';
+import { runProofreadAudit } from '../../lib/nlp/proofreadEngine';
+import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
+
+export const DashboardView: React.FC = () => {
+  const book = useActiveBook();
+  const setActiveNav = useAppStore((s) => s.setActiveNav);
+  const selectChapter = useAppStore((s) => s.selectChapter);
+  const selectCharacter = useAppStore((s) => s.selectCharacter);
+  const editorPrefs = useAppStore((s) => s.editorPrefs);
+  const ignoredIds = useAppStore((s) => s.ignoredProofIssueIds);
+  const openCompanion = useStudioToolsStore((s) => s.openCompanion);
+
+  const totalWords = useMemo(() => book.chapters.reduce((acc, c) => acc + countWords(c.content), 0), [book.chapters]);
+  const wordPct = Math.min(100, Math.round((totalWords / Math.max(1, book.targetTotalWords)) * 100));
+  const dailyPct = Math.min(100, Math.round((editorPrefs.wordsWrittenToday / Math.max(1, editorPrefs.dailyWordGoal)) * 100));
+  const openComments = book.comments.filter((c) => c.status === 'open').length;
+  const pendingSuggestions = book.suggestions.filter((s) => s.status === 'pending').length;
+  const doneChecklist = book.metadata.checklist.filter((i) => i.done).length;
+  const checklistPct = Math.round((doneChecklist / Math.max(1, book.metadata.checklist.length)) * 100);
+  const proofIssues = useMemo(
+    () => runProofreadAudit(book.chapters, book.codex, 'US', ignoredIds),
+    [book.chapters, book.codex, ignoredIds]
+  );
+
+  const activeChapter = book.chapters[0];
+  const readingMins = Math.max(1, Math.round(totalWords / 238));
+
+  return (
+    <div className="p-5 lg:p-8 max-w-[1440px] mx-auto space-y-6 animate-fade-in">
+      {/* Editorial Hero Banner */}
+      <div className="relative overflow-hidden rounded-3xl border border-line bg-surface shadow-editorial">
+        <div className="grid grid-cols-1 lg:grid-cols-12">
+          <div className="lg:col-span-8 p-6 lg:p-8 flex flex-col justify-between gap-6">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <Badge variant="accent">{book.metadata.seriesName || 'Standalone Edition'}</Badge>
+                <Badge variant="brass">{book.genre}</Badge>
+                <Badge variant="outline">Target Pub: {book.metadata.pubDate}</Badge>
+              </div>
+              <h2 className="font-display text-4xl lg:text-5xl font-semibold tracking-tight text-ink leading-[1.05]">
+                {book.title}
+              </h2>
+              <p className="font-serif italic text-base lg:text-lg text-ink-secondary mt-2 max-w-2xl">
+                {book.subtitle}
+              </p>
+              <p className="text-xs text-ink-muted mt-3 max-w-xl leading-relaxed line-clamp-2">
+                {book.metadata.logline || 'Open the Manuscript Studio to continue shaping your draft, characters, and publishing plan.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                variant="primary"
+                size="lg"
+                onClick={() => {
+                  if (activeChapter) selectChapter(activeChapter.id);
+                  setActiveNav('manuscript');
+                }}
+              >
+                <Feather className="w-4 h-4" /> Continue Writing
+              </Button>
+              <Button variant="outline" size="lg" onClick={() => setActiveNav('portfolio')}>
+                <BookOpen className="w-4 h-4" /> Edit Portfolio
+              </Button>
+              <Button variant="ghost" size="lg" onClick={() => openCompanion({ mode: 'muse' })}>
+                <Sparkles className="w-4 h-4" /> Ask Muse
+              </Button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-4 relative min-h-[220px] lg:min-h-full bg-subtle flex items-center justify-center p-6 overflow-hidden">
+            <img
+              src={book.metadata.coverUrl || STUDIO_ASSETS.cover}
+              alt={`${book.title} Cover`}
+              className="absolute inset-0 w-full h-full object-cover opacity-20 blur-xl scale-110"
+            />
+            <div className="relative z-10 w-36 sm:w-40 animate-float-slow cursor-pointer" onClick={() => setActiveNav('portfolio')} title="Open Book Portfolio Customizer">
+              <BookJacketPreview book={book} />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <Panel className="tactile-card animate-card-reveal p-5">
+          <SectionEyebrow>Manuscript Draft</SectionEyebrow>
+          <div className="mt-2 flex items-baseline justify-between gap-2">
+            <div className="font-display text-3xl font-semibold text-ink tabular-nums">
+              {totalWords.toLocaleString()}
+            </div>
+            <span className="text-xs font-medium text-accent tabular-nums">{wordPct}%</span>
+          </div>
+          <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
+            <div className="h-full bg-accent rounded-full transition-all" style={{ width: `${Math.max(4, wordPct)}%` }} />
+          </div>
+          <div className="text-[11px] text-ink-muted mt-2 flex items-center gap-1">
+            <Clock className="w-3 h-3" /> {book.chapters.length} chapters · ~{readingMins} min read
+          </div>
+        </Panel>
+
+        <Panel className="tactile-card animate-card-reveal p-5" style={{ animationDelay: '60ms' } as any}>
+          <SectionEyebrow>Daily Writing Goal</SectionEyebrow>
+          <div className="mt-2 flex items-baseline justify-between gap-2">
+            <div className="font-display text-3xl font-semibold text-ink tabular-nums">
+              {editorPrefs.wordsWrittenToday.toLocaleString()}
+            </div>
+            <span className="text-xs font-medium text-sage tabular-nums">{dailyPct}%</span>
+          </div>
+          <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
+            <div className="h-full bg-sage rounded-full transition-all" style={{ width: `${Math.max(4, dailyPct)}%` }} />
+          </div>
+          <div className="text-[11px] text-ink-muted mt-2">
+            Goal: {editorPrefs.dailyWordGoal.toLocaleString()} words / session
+          </div>
+        </Panel>
+
+        <Panel className="tactile-card animate-card-reveal p-5 cursor-pointer" style={{ animationDelay: '120ms' } as any}>
+          <button className="w-full text-left" onClick={() => setActiveNav('team')}>
+            <SectionEyebrow>Editorial Queue</SectionEyebrow>
+            <div className="mt-2 flex items-baseline justify-between">
+              <div className="font-display text-3xl font-semibold text-ink tabular-nums">
+                {openComments + pendingSuggestions}
+              </div>
+              <MessageSquareText className="w-4 h-4 text-brass" />
+            </div>
+            <div className="text-[11px] text-ink-muted mt-3">
+              {openComments} open comments · {pendingSuggestions} tracked edits
+            </div>
+            <div className="text-[11px] text-accent font-medium mt-1 flex items-center gap-1">
+              {proofIssues.length} style/proof alerts <ArrowUpRight className="w-3 h-3" />
+            </div>
+          </button>
+        </Panel>
+
+        <Panel className="tactile-card animate-card-reveal p-5" style={{ animationDelay: '180ms' } as any}>
+          <button className="w-full text-left" onClick={() => setActiveNav('publishing')}>
+            <SectionEyebrow>Launch Readiness</SectionEyebrow>
+            <div className="mt-2 flex items-baseline justify-between">
+              <div className="font-display text-3xl font-semibold text-ink tabular-nums">{checklistPct}%</div>
+              <CheckCircle2 className="w-4 h-4 text-sage" />
+            </div>
+            <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
+              <div className="h-full bg-brass rounded-full transition-all" style={{ width: `${checklistPct}%` }} />
+            </div>
+            <div className="text-[11px] text-ink-muted mt-2">
+              {doneChecklist} of {book.metadata.checklist.length} publishing gates cleared
+            </div>
+          </button>
+        </Panel>
+      </div>
+
+      {/* Main Analytics + Cast Row */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        {/* Writing Velocity Chart */}
+        <Panel className="xl:col-span-7 p-6">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <SectionEyebrow>Session Velocity</SectionEyebrow>
+              <h3 className="font-display text-2xl font-semibold text-ink">Words Drafted (Last 7 Days)</h3>
+            </div>
+            <Badge variant="sage">Avg {Math.round(book.velocity.reduce((a, v) => a + v.words, 0) / Math.max(1, book.velocity.length)).toLocaleString()} / day</Badge>
+          </div>
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={book.velocity} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="velocityGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="var(--accent)" stopOpacity={0.32} />
+                    <stop offset="95%" stopColor="var(--accent)" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border-default)" vertical={false} />
+                <XAxis dataKey="date" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-strong)',
+                    borderRadius: 12,
+                    fontSize: 12,
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <Area type="monotone" dataKey="words" stroke="var(--accent)" strokeWidth={2.2} fill="url(#velocityGrad)" />
+                <Area type="monotone" dataKey="goal" stroke="var(--brass)" strokeWidth={1.5} strokeDasharray="4 4" fill="none" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </Panel>
+
+        {/* Character Cast Strip */}
+        <Panel className="xl:col-span-5 p-6 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <SectionEyebrow>Visual Cast Bible</SectionEyebrow>
+                <h3 className="font-display text-2xl font-semibold text-ink">Featured Characters</h3>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => setActiveNav('characters')}>
+                View all <ArrowUpRight className="w-3.5 h-3.5" />
+              </Button>
+            </div>
+            <div className="grid grid-cols-5 gap-2.5">
+              {book.characters.slice(0, 5).map((char) => (
+                <button
+                  key={char.id}
+                  onClick={() => {
+                    selectCharacter(char.id);
+                    setActiveNav('characters');
+                  }}
+                  className="group text-left"
+                >
+                  <div className="aspect-[3/4] rounded-xl overflow-hidden border border-line bg-subtle relative shadow-sm">
+                    {char.portraitUrl ? (
+                      <img
+                        src={char.portraitUrl}
+                        alt={char.name}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center font-display text-xl text-ink-muted">
+                        {char.name[0]}
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-1.5 text-[11px] font-medium text-ink truncate group-hover:text-accent">
+                    {getCharacterDisplayName(char.name)}
+                  </div>
+                  <div className="text-[9.5px] text-ink-muted capitalize truncate">{char.role}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-5 pt-4 border-t border-line grid grid-cols-3 gap-2">
+            <button onClick={() => setActiveNav('proofread')} className="flex items-center gap-2 p-2.5 rounded-xl bg-subtle/70 hover:bg-subtle transition-colors text-left">
+              <SpellCheck className="w-4 h-4 text-brass shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-ink">Proofread</div>
+                <div className="text-[10px] text-ink-muted truncate">{proofIssues.length} flags</div>
+              </div>
+            </button>
+            <button onClick={() => setActiveNav('ai-studio')} className="flex items-center gap-2 p-2.5 rounded-xl bg-subtle/70 hover:bg-subtle transition-colors text-left">
+              <Sparkles className="w-4 h-4 text-accent shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-ink">AI Suite</div>
+                <div className="text-[10px] text-ink-muted truncate">7 personas</div>
+              </div>
+            </button>
+            <button onClick={() => setActiveNav('architect')} className="flex items-center gap-2 p-2.5 rounded-xl bg-subtle/70 hover:bg-subtle transition-colors text-left">
+              <BookOpen className="w-4 h-4 text-sage shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-ink">Beats</div>
+                <div className="text-[10px] text-ink-muted truncate">
+                  {book.storyBeats.filter((b) => b.completed).length}/{book.storyBeats.length} done
+                </div>
+              </div>
+            </button>
+          </div>
+        </Panel>
+      </div>
+
+      {/* Chapters Status + Upcoming Pipeline */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <Panel className="xl:col-span-7 p-6">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <SectionEyebrow>Binder Overview</SectionEyebrow>
+              <h3 className="font-display text-2xl font-semibold text-ink">Manuscript Chapters</h3>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => setActiveNav('manuscript')}>Open Studio</Button>
+          </div>
+          <div className="divide-y divide-line">
+            {book.chapters.map((ch) => {
+              const wc = countWords(ch.content);
+              const pct = Math.min(100, Math.round((wc / Math.max(1, ch.targetWords)) * 100));
+              const pov = book.characters.find((c) => c.id === ch.povCharacterId);
+              return (
+                <button
+                  key={ch.id}
+                  onClick={() => {
+                    selectChapter(ch.id);
+                    setActiveNav('manuscript');
+                  }}
+                  className="w-full py-3 flex items-center justify-between gap-4 hover:bg-subtle/50 -mx-2 px-2 rounded-lg transition-colors text-left"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-mono text-ink-muted">0{ch.number}</span>
+                      <span className="text-sm font-semibold text-ink truncate">{ch.title}</span>
+                      <span
+                        className="text-[10px] px-2 py-0.5 rounded-full text-white font-medium shrink-0"
+                        style={{ backgroundColor: STAGE_COLOR_MAP[ch.status] }}
+                      >
+                        {STAGE_LABEL_MAP[ch.status]}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-ink-muted mt-0.5 flex items-center gap-2 truncate">
+                      <span>{pov ? `POV: ${pov.name.split(' ')[0]}` : 'Unassigned POV'}</span>
+                      <span>·</span>
+                      <span>{ch.timelineLabel}</span>
+                    </div>
+                  </div>
+                  <div className="w-28 shrink-0 text-right">
+                    <div className="text-xs font-medium text-ink tabular-nums">
+                      {wc.toLocaleString()} <span className="text-ink-muted font-normal">/ {ch.targetWords.toLocaleString()}</span>
+                    </div>
+                    <div className="mt-1 h-1 rounded-full bg-subtle overflow-hidden">
+                      <div className="h-full bg-accent rounded-full" style={{ width: `${Math.max(4, pct)}%` }} />
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </Panel>
+
+        <Panel className="xl:col-span-5 p-6">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <SectionEyebrow>Team Activity</SectionEyebrow>
+              <h3 className="font-display text-2xl font-semibold text-ink">Active Review Threads</h3>
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => setActiveNav('team')}>
+              Review Queue <ArrowUpRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+          <div className="space-y-3">
+            {book.comments.slice(0, 4).map((cm) => {
+              const author = book.team.find((t) => t.id === cm.authorId);
+              const ch = book.chapters.find((c) => c.id === cm.chapterId);
+              return (
+                <div key={cm.id} className="p-3 rounded-xl bg-subtle/60 border border-line">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-5 h-5 rounded-full text-[9px] font-bold text-white flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: author?.color || '#9a342d' }}
+                      >
+                        {author?.initials || 'ED'}
+                      </span>
+                      <span className="text-xs font-semibold text-ink truncate">{author?.name}</span>
+                      <span className="text-[10px] text-ink-muted truncate">· Ch. {ch?.number}</span>
+                    </div>
+                    <Badge variant={cm.status === 'resolved' ? 'sage' : cm.severity === 'warning' ? 'brass' : 'accent'}>
+                      {cm.status === 'resolved' ? 'Resolved' : cm.category}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-ink-secondary leading-relaxed line-clamp-2">{cm.body}</p>
+                </div>
+              );
+            })}
+          </div>
+        </Panel>
+      </div>
+    </div>
+  );
+};
