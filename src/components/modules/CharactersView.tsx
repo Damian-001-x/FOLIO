@@ -25,6 +25,7 @@ import { AIProvider, Character } from '../../types';
 import { exportCharacterDossierHtml } from '../../lib/export/exporters';
 import { analyzePhotoOnCanvas, compressUploadedImage, PhotoAnalysis } from '../../lib/colorExtract';
 import { designDossierFromPhoto, generatePortraitFromPhoto, PORTRAIT_STYLES } from '../../lib/ai/characterStudio';
+import { stageAIAuthorContext } from '../../lib/ai/authorContext';
 import { getActiveImageModel, IMAGE_MODELS, VISION_MODEL_OPTIONS } from '../../lib/ai/modelCatalog';
 import { RelationshipWeb } from '../studio/RelationshipWeb';
 import { Badge, Button, Modal, Panel, SectionEyebrow } from '../ui/Primitives';
@@ -53,6 +54,7 @@ export const CharactersView: React.FC = () => {
   const updateCharacter = useAppStore((s) => s.updateCharacter);
   const deleteCharacter = useAppStore((s) => s.deleteCharacter);
   const aiSettings = useAppStore((s) => s.aiSettings);
+  const setActiveNav = useAppStore((s) => s.setActiveNav);
   const updateAISettings = useAppStore((s) => s.updateAISettings);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -281,16 +283,24 @@ export const CharactersView: React.FC = () => {
       {/* Left Cast Gallery */}
       <aside className="w-72 shrink-0 border-r border-line bg-elevated flex flex-col">
         <div className="p-3.5 border-b border-line space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <SectionEyebrow>Cast Bible ({book.characters.length})</SectionEyebrow>
-            <button
-              type="button"
-              onClick={() => useStudioToolsStore.getState().openImportModal('characters')}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-line bg-surface text-ink-secondary text-[10.5px] font-medium hover:text-accent hover:border-accent/40 transition-colors"
-              title="Import characters from CSV or JSON"
-            >
-              <Upload className="w-3 h-3" /> Import
-            </button>
+            <div className="flex items-center gap-1">
+              <Button size="sm" variant="outline" onClick={() => {
+                stageAIAuthorContext(book.id, 'Focus on the Cast Bible only. Suggest useful character additions or targeted edits to existing dossiers, preserving established arcs, relationships, and facts. Avoid duplicates and keep every proposal reviewable; do not change anything directly.');
+                setActiveNav('ai-author');
+              }} title="Ask AI Author for reviewable character proposals">
+                <Sparkles className="h-3 w-3" /> AI Author
+              </Button>
+              <button
+                type="button"
+                onClick={() => useStudioToolsStore.getState().openImportModal('characters')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-line bg-surface text-ink-secondary text-[10.5px] font-medium hover:text-accent hover:border-accent/40 transition-colors"
+                title="Import characters from CSV or JSON"
+              >
+                <Upload className="w-3 h-3" /> Import
+              </button>
+            </div>
           </div>
           <div className="flex gap-1.5">
             <input

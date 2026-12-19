@@ -14,6 +14,7 @@ import {
   Play,
   RefreshCw,
   Settings,
+  Trash2,
   ShieldCheck,
   Sparkles,
   Target,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useActiveBook, useAppStore } from '../../store/useAppStore';
 import { runAITask } from '../../lib/ai/aiEngine';
+import { AI_AUTHOR_CONTEXT_KEY } from '../../lib/ai/authorContext';
 import { AIProvider, AIAuthorReviewItem, BookProject, Chapter, CodexCategory } from '../../types';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
 
@@ -290,6 +292,7 @@ export const AIAuthorView: React.FC = () => {
   const pushToast = useAppStore((s) => s.pushToast);
   const setActiveNav = useAppStore((s) => s.setActiveNav);
   const stopRequested = useRef(false);
+  const authorContextConsumed = useRef(false);
 
   const [profiles, setProfiles] = useState<Record<string, AuthorProfile>>(loadProfiles);
   const profile = profiles[book.id] || DEFAULT_PROFILE;
@@ -558,6 +561,18 @@ export const AIAuthorView: React.FC = () => {
     return proposedChapters.length;
   };
 
+  const clearPendingAuthorReviews = () => {
+    const latest = getLatestBook();
+    const pending = (latest.aiAuthorReviewItems || []).filter((item) => item.status === 'pending');
+    if (!pending.length) return;
+    const message = `Clear ${pending.length} pending AI Author submission${pending.length === 1 ? '' : 's'}? They will be discarded without changing the book. Previously reviewed history will be kept.`;
+    if (!window.confirm(message)) return;
+    updateBook(book.id, {
+      aiAuthorReviewItems: (latest.aiAuthorReviewItems || []).filter((item) => item.status !== 'pending'),
+    });
+    pushToast(`${pending.length} pending AI Author submission${pending.length === 1 ? '' : 's'} cleared. The book was not changed.`, 'info');
+  };
+
   const setAuthorReviewState = (itemId: string, status: 'approved' | 'rejected') => {
     const latest = getLatestBook();
     const item = (latest.aiAuthorReviewItems || []).find((review) => review.id === itemId);
@@ -636,7 +651,7 @@ export const AIAuthorView: React.FC = () => {
     }
   };
 
-  const runCanonWorkshop = async () => {
+  const runCanonWorkshop = async (instruction = canonInstruction) => {
     if (canonRunning) return;
     if (pendingCanonProposals.length && !window.confirm('Replace the current review? Pending proposals will be discarded.')) return;
     setCanonRunning(true);
@@ -655,7 +670,7 @@ export const AIAuthorView: React.FC = () => {
       ].join('\n\n');
       const prompt = [
         'Act as the book’s story-bible editor. Propose concrete, canon-consistent changes that improve missing or weak worldbuilding, cast depth, relationships implied by the story, plot-thread tracking, story beats, or the book pitch.',
-        `AUTHOR'S SPECIFIC REQUEST: ${canonInstruction.trim().slice(0, 5000) || 'No specific request; identify the highest-value story-bible gaps and opportunities.'}`,
+        `AUTHOR'S SPECIFIC REQUEST: ${instruction.trim().slice(0, 5000) || 'No specific request; identify the highest-value story-bible gaps and opportunities.'}`,
         'Return strict JSON only: {"summary":"...","proposals":[{"id":"...","entity":"character|codex|plot_thread|story_beat|metadata","operation":"create|update|delete","targetName":"exact existing name for update/delete, empty for create","title":"short action title","rationale":"why this helps this specific book","data":{...}}]}. Return 2-8 proposals, prioritized. Updates/deletes must target exact existing names. Avoid duplicate characters or lore. Do not rewrite manuscript chapters here. Never delete unless an existing entry is clearly redundant, contradicted by established canon, and not referenced by chapters/threads; deletion still requires explicit author confirmation.',
         'Character data may use name, role, tagline, age, occupation, origin, status, aliases, personalityTraits, flaws, virtues, bio, notes, psychology (archetype, coreDesire, coreFear, ghostWound, misbeliefLie, truthNeeded, arcType, arcSummary, moralAlignment), and voice (speechPattern, vocabularyLevel, verbalTics, sampleLine). Codex data may use name, category, summary, details, tags, pronunciation, era, spellcheckSafe, color. Plot-thread data may use name, type, description. Story-beat data may use act, label, description, targetPercent. Metadata data may use logline, backCoverBlurb, authorBio, dedication, epigraph, acknowledgments, keywords, compTitles, genre, or portfolioThemes. Only include fields that actually need changes.',
         `BOOK BIBLE MATERIAL:\n${material}`,
@@ -680,6 +695,22 @@ export const AIAuthorView: React.FC = () => {
       setCanonRunning(false);
     }
   };
+
+  useEffect(() => {
+    if (authorContextConsumed.current) return;
+    authorContextConsumed.current = true;
+    try {
+      const raw = localStorage.getItem(AI_AUTHOR_CONTEXT_KEY);
+      if (!raw) return;
+      localStorage.removeItem(AI_AUTHOR_CONTEXT_KEY);
+      const request = JSON.parse(raw) as { bookId?: unknown; instruction?: unknown };
+      if (request.bookId !== book.id || typeof request.instruction !== 'string' || !request.instruction.trim()) return;
+      setCanonInstruction(request.instruction);
+      void runCanonWorkshop(request.instruction);
+    } catch {
+      localStorage.removeItem(AI_AUTHOR_CONTEXT_KEY);
+    }
+  }, [book.id]);
 
   const setCanonProposalState = (proposalId: string, state: CanonProposalState) => {
     setCanonReviews((current) => {
@@ -1192,7 +1223,12 @@ export const AIAuthorView: React.FC = () => {
                 <h2 className="mt-1 font-display text-xl font-semibold text-ink">Approve AI Author changes</h2>
                 <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">Review proposed outlines and chapter prose here. Approval applies an outline to the book or pushes prose into the manuscript; rejection leaves the book unchanged.</p>
               </div>
-              <Badge variant={pendingAuthorReviews.length ? 'brass' : 'sage'}>{pendingAuthorReviews.length} pending</Badge>
+              <div className="flex items-center gap-2">
+                <Badge variant={pendingAuthorReviews.length ? 'brass' : 'sage'}>{pendingAuthorReviews.length} pending</Badge>
+                {pendingAuthorReviews.length > 0 && <Button size="sm" variant="outline" onClick={clearPendingAuthorReviews}>
+                  <Trash2 className="h-3 w-3" /> Clear pending
+                </Button>}
+              </div>
             </div>
             {!authorReviewItems.length && <p className="rounded-lg bg-canvas p-3 text-xs text-ink-muted">No AI Author submissions yet. Run a pass to prepare an outline or draft for review.</p>}
             <div className="space-y-2">

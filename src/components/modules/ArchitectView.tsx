@@ -9,10 +9,11 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { motion } from 'framer-motion';
-import { CheckCircle2, Circle, Plus, Grid3x3, Activity, ListChecks, GanttChartSquare, Trash2, X, Upload } from 'lucide-react';
+import { CheckCircle2, Circle, Plus, Grid3x3, Activity, ListChecks, GanttChartSquare, Trash2, X, Upload, Sparkles } from 'lucide-react';
 import { useAppStore, useActiveBook } from '../../store/useAppStore';
 import { useStudioToolsStore } from '../../store/useStudioToolsStore';
 import { PlotTimelineEvent, StoryFramework } from '../../types';
+import { stageAIAuthorContext } from '../../lib/ai/authorContext';
 import { Badge, Button, Modal, Panel, SectionEyebrow } from '../ui/Primitives';
 
 const FRAMEWORK_OPTIONS: Array<{ id: StoryFramework; label: string; desc: string }> = [
@@ -106,6 +107,12 @@ export const ArchitectView: React.FC = () => {
             onClick={() => useStudioToolsStore.getState().openImportModal('beats')}
           >
             <Upload className="w-3.5 h-3.5" /> Import Beats
+          </Button>
+          <Button size="sm" variant="primary" onClick={() => {
+            stageAIAuthorContext(book.id, 'Focus on the Plot Architect: propose useful additions, updates, or safe removals for plot threads and story beats. Keep proposals consistent with the book and its chapter timeline. Never alter canon directly; each proposal must remain subject to author review.');
+            setActiveNav('ai-author');
+          }}>
+            <Sparkles className="w-3.5 h-3.5" /> AI Author proposals
           </Button>
         </div>
       </div>

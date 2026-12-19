@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { Download, CheckCircle2, Circle, RefreshCw, Plus, Trash2, ShieldCheck, AlertCircle, Upload } from 'lucide-react';
+import { Download, CheckCircle2, Circle, RefreshCw, Plus, Trash2, ShieldCheck, AlertCircle, Upload, Sparkles } from 'lucide-react';
 import { useAppStore, useActiveBook } from '../../store/useAppStore';
 import { useStudioToolsStore } from '../../store/useStudioToolsStore';
 import { generateDraftIsbn13, validateIsbn13 } from '../../lib/isbn';
+import { stageAIAuthorContext } from '../../lib/ai/authorContext';
 import {
   exportDocx,
   exportEpub3,
@@ -26,6 +27,7 @@ export const PublishingView: React.FC = () => {
   const updateArcReviewer = useAppStore((s) => s.updateArcReviewer);
   const deleteArcReviewer = useAppStore((s) => s.deleteArcReviewer);
   const pushToast = useAppStore((s) => s.pushToast);
+  const setActiveNav = useAppStore((s) => s.setActiveNav);
 
   const [tab, setTab] = useState<'metadata' | 'royalties' | 'launch' | 'export'>('export');
   const [compileOpts, setCompileOpts] = useState(() => getDefaultCompileOptions(book));
@@ -114,7 +116,15 @@ export const PublishingView: React.FC = () => {
       {tab === 'metadata' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
           <Panel className="xl:col-span-6 p-6 space-y-4">
-            <SectionEyebrow>Bibliographic Metadata</SectionEyebrow>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SectionEyebrow>Bibliographic Metadata</SectionEyebrow>
+              <Button size="sm" variant="outline" onClick={() => {
+                stageAIAuthorContext(book.id, 'Focus on book metadata and positioning only. Propose useful updates for genre, logline, back-cover blurb, author bio, dedication, epigraph, acknowledgments, keywords, comp titles, or portfolio themes. Keep copy faithful to the manuscript and do not invent achievements or facts. Leave ISBN, rights, pricing, and publication dates unchanged.');
+                setActiveNav('ai-author');
+              }}>
+                <Sparkles className="w-3.5 h-3.5" /> AI Author suggestions
+              </Button>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <label className="block text-[10px] font-semibold uppercase text-ink-muted mb-1">Title</label>

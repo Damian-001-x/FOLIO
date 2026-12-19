@@ -4,6 +4,7 @@ import { useAppStore, useActiveBook } from '../../store/useAppStore';
 import { useStudioToolsStore } from '../../store/useStudioToolsStore';
 import { CodexCategory } from '../../types';
 import { compressUploadedImage } from '../../lib/colorExtract';
+import { stageAIAuthorContext } from '../../lib/ai/authorContext';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
 
 const CAT_META: Record<CodexCategory, { label: string; icon: any; color: string }> = {
@@ -24,6 +25,7 @@ export const CodexView: React.FC = () => {
   const updateCodexEntry = useAppStore((s) => s.updateCodexEntry);
   const deleteCodexEntry = useAppStore((s) => s.deleteCodexEntry);
   const aiSettings = useAppStore((s) => s.aiSettings);
+  const setActiveNav = useAppStore((s) => s.setActiveNav);
 
   const [filterCat, setFilterCat] = useState<'all' | CodexCategory>('all');
   const [search, setSearch] = useState('');
@@ -178,16 +180,24 @@ export const CodexView: React.FC = () => {
       {/* Left Entry Browser */}
       <aside className="w-80 shrink-0 border-r border-line bg-elevated flex flex-col">
         <div className="p-3.5 border-b border-line space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <SectionEyebrow>Worldbuilding Codex ({book.codex.length})</SectionEyebrow>
-            <button
-              type="button"
-              onClick={() => useStudioToolsStore.getState().openImportModal('codex')}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-line bg-surface text-ink-secondary text-[10.5px] font-medium hover:text-accent hover:border-accent/40 transition-colors"
-              title="Import codex entries from CSV or JSON"
-            >
-              <Upload className="w-3 h-3" /> Import
-            </button>
+            <div className="flex items-center gap-1">
+              <Button size="sm" variant="outline" onClick={() => {
+                stageAIAuthorContext(book.id, 'Focus on the World Codex only. Suggest useful new, updated, or (only if safe) removable lore entries. Respect established canon, avoid duplicates, and make every proposal reviewable; do not change anything directly.');
+                setActiveNav('ai-author');
+              }} title="Ask AI Author for reviewable World Codex proposals">
+                <Sparkles className="w-3 h-3" /> AI Author
+              </Button>
+              <button
+                type="button"
+                onClick={() => useStudioToolsStore.getState().openImportModal('codex')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-line bg-surface text-ink-secondary text-[10.5px] font-medium hover:text-accent hover:border-accent/40 transition-colors"
+                title="Import codex entries from CSV or JSON"
+              >
+                <Upload className="w-3 h-3" /> Import
+              </button>
+            </div>
           </div>
           <input
             value={search}
