@@ -15,6 +15,8 @@ import {
   Check,
   X,
   RotateCcw,
+  Undo2,
+  Redo2,
   AtSign,
   Eye,
   EyeOff,
@@ -43,6 +45,19 @@ import { OutlinerView } from './OutlinerView';
 
 type InspectorTab = 'meta' | 'review' | 'proof' | 'ai' | 'history';
 type StudioViewMode = 'editor' | 'corkboard' | 'outliner';
+
+interface FocusedTextDocument {
+  chapterId: string;
+  sceneId: string;
+}
+
+interface TextEditHistory {
+  undo: string[];
+  redo: string[];
+  current: string;
+  lastEditAt: number;
+  typingGroupOpen: boolean;
+}
 
 export const ManuscriptView: React.FC = () => {
   const book = useActiveBook();
@@ -111,8 +126,15 @@ export const ManuscriptView: React.FC = () => {
       document.removeEventListener('keydown', onKey);
     };
   }, [goalsPopoverOpen, mentionPickerOpen]);
+  useEffect(() => {
+    setFocusedTextDocument(null);
+  }, [activeChapterId, activeSceneId]);
+
   const [binderFilter, setBinderFilter] = useState('');
   const [diffSnapshotId, setDiffSnapshotId] = useState<string | null>(null);
+  const textHistoryRef = useRef(new Map<string, TextEditHistory>());
+  const [, setTextHistoryVersion] = useState(0);
+  const [focusedTextDocument, setFocusedTextDocument] = useState<FocusedTextDocument | null>(null);
 
   // Drag state
   const [dragChId, setDragChId] = useState<string | null>(null);
@@ -196,7 +218,7 @@ export const ManuscriptView: React.FC = () => {
         ? content.slice(0, selRange.start) + inlineResult.text + content.slice(selRange.end)
         : content.slice(0, selRange.end) + '\n\n' + inlineResult.text + content.slice(selRange.end);
     createSnapshot(chapter.id, `Pre-Inline AI (${inlineResult.action})`);
-    updateScene(chapter.id, activeScene.id, { content: next });
+    changeSceneContent(chapter.id, activeScene.id, next);
     pushToast(mode === 'replace' ? 'Replaced selection (snapshot saved).' : 'Inserted after selection (snapshot saved).', 'success');
     setInlineResult(null);
     setSelRange(null);
@@ -206,6 +228,93 @@ export const ManuscriptView: React.FC = () => {
   const scenes = chapter?.scenes || [];
   const activeScene = scenes.find((sc) => sc.id === activeSceneId) || scenes[0];
   const currentAuthor = book.team.find((t) => t.role === activeRole) || book.team[0];
+  const getTextHistory = (key: string, content: string) => {
+    let history = textHistoryRef.current.get(key);
+    if (!history) {
+      history = { undo: [], redo: [], current: content, lastEditAt: 0, typingGroupOpen: false };
+      textHistoryRef.current.set(key, history);
+    }
+    return history;
+  };
+
+  const changeSceneContent = (chapterId: string, sceneId: string, nextContent: string, coalesceTyping = false) => {
+    const latestBook = useAppStore.getState().books.find((candidate) => candidate.id === book.id);
+    const targetChapter = latestBook?.chapters.find((candidate) => candidate.id === chapterId);
+    const targetScene = targetChapter?.scenes?.find((candidate) => candidate.id === sceneId);
+    if (!targetScene || targetScene.content === nextContent) return;
+
+    const key = `${book.id}:${chapterId}:${sceneId}`;
+    const history = getTextHistory(key, targetScene.content);
+    if (history.current !== targetScene.content) {
+      history.current = targetScene.content;
+      history.redo = [];
+      history.typingGroupOpen = false;
+    }
+    const now = Date.now();
+    const isNewTypingGroup = !history.typingGroupOpen || now - history.lastEditAt > 900;
+    if (!coalesceTyping || isNewTypingGroup) {
+      if (history.undo[history.undo.length - 1] !== targetScene.content) history.undo.push(targetScene.content);
+      if (history.undo.length > 100) history.undo.shift();
+    }
+    history.redo = [];
+    history.current = nextContent;
+    history.lastEditAt = now;
+    history.typingGroupOpen = coalesceTyping;
+    setFocusedTextDocument({ chapterId, sceneId });
+    setTextHistoryVersion((version) => version + 1);
+    updateScene(chapterId, sceneId, { content: nextContent });
+  };
+
+  const historyTarget = focusedTextDocument || (chapter && activeScene ? { chapterId: chapter.id, sceneId: activeScene.id } : null);
+  const getHistoryTargetContent = (target: FocusedTextDocument) => {
+    const latestBook = useAppStore.getState().books.find((candidate) => candidate.id === book.id);
+    return latestBook?.chapters.find((candidate) => candidate.id === target.chapterId)?.scenes?.find((scene) => scene.id === target.sceneId)?.content;
+  };
+
+  const undoTextEdit = () => {
+    if (!historyTarget) return;
+    const content = getHistoryTargetContent(historyTarget);
+    if (content === undefined) return;
+    const key = `${book.id}:${historyTarget.chapterId}:${historyTarget.sceneId}`;
+    const history = getTextHistory(key, content);
+    if (history.current !== content) {
+      history.current = content;
+      history.redo = [];
+      history.typingGroupOpen = false;
+    }
+    const previous = history.undo.pop();
+    if (previous === undefined) return;
+    history.redo.push(content);
+    history.current = previous;
+    history.typingGroupOpen = false;
+    setTextHistoryVersion((version) => version + 1);
+    updateScene(historyTarget.chapterId, historyTarget.sceneId, { content: previous });
+  };
+
+  const redoTextEdit = () => {
+    if (!historyTarget) return;
+    const content = getHistoryTargetContent(historyTarget);
+    if (content === undefined) return;
+    const key = `${book.id}:${historyTarget.chapterId}:${historyTarget.sceneId}`;
+    const history = getTextHistory(key, content);
+    if (history.current !== content) {
+      history.current = content;
+      history.redo = [];
+      history.typingGroupOpen = false;
+    }
+    const next = history.redo.pop();
+    if (next === undefined) return;
+    history.undo.push(content);
+    history.current = next;
+    history.typingGroupOpen = false;
+    setTextHistoryVersion((version) => version + 1);
+    updateScene(historyTarget.chapterId, historyTarget.sceneId, { content: next });
+  };
+
+  const historyTargetKey = historyTarget ? `${book.id}:${historyTarget.chapterId}:${historyTarget.sceneId}` : '';
+  const currentTextHistory = historyTargetKey ? textHistoryRef.current.get(historyTargetKey) : undefined;
+  const canUndoText = Boolean(currentTextHistory?.undo.length);
+  const canRedoText = Boolean(currentTextHistory?.redo.length);
 
   const stats = useMemo(
     () => analyzeReadability(activeScene?.content ?? chapter?.content ?? ''),
@@ -252,15 +361,16 @@ export const ManuscriptView: React.FC = () => {
   const handleNormalize = () => {
     if (!chapter || !activeScene) return;
     const cleaned = normalizeTypography(activeScene.content, 'US');
-    updateScene(chapter.id, activeScene.id, { content: cleaned });
+    changeSceneContent(chapter.id, activeScene.id, cleaned);
     pushToast('Typography normalized (smart quotes, em-dashes, spacing, US style).', 'success');
   };
 
   const handleApplyIssueFix = (matchText: string, replacement?: string) => {
     if (!chapter || !activeScene || !replacement) return;
-    if (activeScene.content.includes(matchText)) {
-      updateScene(chapter.id, activeScene.id, { content: activeScene.content.replace(matchText, replacement) });
-    } else {
+    const targetScene = (chapter.scenes || []).find((scene) => scene.content.includes(matchText));
+    if (targetScene) {
+      changeSceneContent(chapter.id, targetScene.id, targetScene.content.replace(matchText, replacement));
+    } else if (chapter.content.includes(matchText)) {
       updateChapter(chapter.id, replaceTextInChapter(chapter, matchText, replacement));
     }
     pushToast(`Applied fix: "${matchText}" → "${replacement}"`, 'success');
@@ -286,7 +396,7 @@ export const ManuscriptView: React.FC = () => {
   const insertIntoDraft = (snippet: string) => {
     if (!chapter || !activeScene) return;
     const clean = snippet.split('\n—\n*Offline Studio Note')[0].trim();
-    updateScene(chapter.id, activeScene.id, { content: `${activeScene.content.trimEnd()}\n\n${clean}` });
+    changeSceneContent(chapter.id, activeScene.id, `${activeScene.content.trimEnd()}\n\n${clean}`);
     pushToast('Inserted passage into active scene.', 'success');
   };
 
@@ -600,6 +710,31 @@ export const ManuscriptView: React.FC = () => {
             })}
           </div>
 
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={undoTextEdit}
+              disabled={!canUndoText}
+              title="Undo last manuscript text edit (Ctrl/Cmd+Z)"
+              aria-label="Undo manuscript text edit"
+              className="flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-[11px] text-ink-secondary hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Undo2 className="h-3.5 w-3.5" /> Undo
+            </button>
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={redoTextEdit}
+              disabled={!canRedoText}
+              title="Redo manuscript text edit (Ctrl/Cmd+Shift+Z or Ctrl+Y)"
+              aria-label="Redo manuscript text edit"
+              className="flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-[11px] text-ink-secondary hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Redo2 className="h-3.5 w-3.5" /> Redo
+            </button>
+          </div>
+
           {viewMode === 'editor' && (
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <select
@@ -644,7 +779,7 @@ export const ManuscriptView: React.FC = () => {
                       <button
                         key={c.id}
                         onClick={() => {
-                          updateScene(chapter.id, activeScene.id, { content: `${activeScene.content} ${c.name}` });
+                          changeSceneContent(chapter.id, activeScene.id, `${activeScene.content} ${c.name}`);
                           setMentionPickerOpen(false);
                         }}
                         className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-subtle text-xs text-ink"
@@ -656,7 +791,7 @@ export const ManuscriptView: React.FC = () => {
                       <button
                         key={e.id}
                         onClick={() => {
-                          updateScene(chapter.id, activeScene.id, { content: `${activeScene.content} ${e.name}` });
+                          changeSceneContent(chapter.id, activeScene.id, `${activeScene.content} ${e.name}`);
                           setMentionPickerOpen(false);
                         }}
                         className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-subtle text-xs text-ink-secondary"
@@ -961,7 +1096,20 @@ export const ManuscriptView: React.FC = () => {
                     )}
                     <textarea
                       value={activeScene.content}
-                      onChange={(e) => updateScene(chapter.id, activeScene.id, { content: e.target.value })}
+                      onChange={(e) => changeSceneContent(chapter.id, activeScene.id, e.target.value, true)}
+                      onFocus={() => setFocusedTextDocument({ chapterId: chapter.id, sceneId: activeScene.id })}
+                      onBlur={() => setFocusedTextDocument(null)}
+                      onKeyDown={(event) => {
+                        if (!(event.metaKey || event.ctrlKey)) return;
+                        if (event.key.toLowerCase() === 'z') {
+                          event.preventDefault();
+                          if (event.shiftKey) redoTextEdit();
+                          else undoTextEdit();
+                        } else if (event.key.toLowerCase() === 'y') {
+                          event.preventDefault();
+                          redoTextEdit();
+                        }
+                      }}
                       onSelect={handleEditorSelect}
                       placeholder={assistiveMenuHidden ? "Begin writing this scene… (⌘. to restore assistive menus)" : "Begin writing this scene… (Highlight 8+ words for Inline AI Polish!)"}
                       spellCheck={editorPrefs.spellcheckHighlight}
@@ -1018,7 +1166,20 @@ export const ManuscriptView: React.FC = () => {
                 {activeRef.kind === 'scene' && activeRef.sceneId ? (
                   <textarea
                     value={activeRef.body}
-                    onChange={(e) => updateScene(activeRef.chapterId, activeRef.sceneId!, { content: e.target.value })}
+                    onChange={(e) => changeSceneContent(activeRef.chapterId, activeRef.sceneId!, e.target.value, true)}
+                    onFocus={() => setFocusedTextDocument({ chapterId: activeRef.chapterId, sceneId: activeRef.sceneId! })}
+                    onBlur={() => setFocusedTextDocument(null)}
+                    onKeyDown={(event) => {
+                      if (!(event.metaKey || event.ctrlKey)) return;
+                      if (event.key.toLowerCase() === 'z') {
+                        event.preventDefault();
+                        if (event.shiftKey) redoTextEdit();
+                        else undoTextEdit();
+                      } else if (event.key.toLowerCase() === 'y') {
+                        event.preventDefault();
+                        redoTextEdit();
+                      }
+                    }}
                     className={`flex-1 min-h-[420px] w-full p-4 rounded-xl bg-paper border border-line text-sm text-ink leading-relaxed outline-none ${fontClass}`}
                   />
                 ) : activeRef.kind === 'chapter' ? (
