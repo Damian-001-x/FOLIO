@@ -3,6 +3,13 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { getSupabase } from '../auth/supabaseClient';
 import { useAuthStore } from '../../store/useAuthStore';
 import {
+  clearPendingAccountAICredentialsSave,
+  getCredentialsFromSettings,
+  loadAccountAICredentials,
+  queueAccountAICredentialsSave,
+  type AICredentialVaultValues,
+} from '../auth/aiCredentialVault';
+import {
   APP_STORAGE_KEY,
   applySyncedAppSnapshot,
   getAppDataSnapshot,
@@ -120,7 +127,7 @@ function cleanWorkspace(snapshot: PersistedAppSnapshot): PersistedAppSnapshot {
     deletedBookTombstones: snapshot.deletedBookTombstones || {},
     aiSettings: {
       ...snapshot.aiSettings,
-      // BYOK secrets remain in each browser and are never uploaded to Supabase.
+      // BYOK secrets use the account credential vault, never the general workspace snapshot.
       openaiKey: '',
       anthropicKey: '',
       geminiKey: '',
@@ -311,6 +318,11 @@ function subscribeToLocalChanges() {
   stopStoreSubscription?.();
   stopStoreSubscription = useAppStore.subscribe((state, previous) => {
     if (!isReady || applyingRemote || !currentUserId) return;
+    const credentialsChanged = state.aiSettings.openaiKey !== previous.aiSettings.openaiKey
+      || state.aiSettings.anthropicKey !== previous.aiSettings.anthropicKey
+      || state.aiSettings.geminiKey !== previous.aiSettings.geminiKey
+      || state.ecosystem.linearApiKey !== previous.ecosystem.linearApiKey;
+    if (credentialsChanged) queueAccountAICredentialsSave(currentUserId, state.aiSettings, state.ecosystem);
     const changed = state.theme !== previous.theme
       || state.activeRole !== previous.activeRole
       || state.books !== previous.books
@@ -442,8 +454,35 @@ async function syncWorkspaceForUser(userId: string, requestGeneration: number) {
   const ownerMismatch = Boolean(localOwner && localOwner !== userId);
 
   if (ownerMismatch && originalLocal) {
-    try { localStorage.setItem(`${APP_STORAGE_KEY}_backup_${localOwner}_${Date.now()}`, originalLocal); } catch { /* best-effort account-switch backup */ }
+    try {
+      const backup = JSON.parse(originalLocal);
+      if (backup.aiSettings) {
+        backup.aiSettings.openaiKey = '';
+        backup.aiSettings.anthropicKey = '';
+        backup.aiSettings.geminiKey = '';
+      }
+      if (backup.ecosystem) backup.ecosystem.linearApiKey = '';
+      localStorage.setItem(`${APP_STORAGE_KEY}_backup_${localOwner}_${Date.now()}`, JSON.stringify(backup));
+    } catch { /* best-effort account-switch backup */ }
   }
+
+  // Move legacy browser-only BYOK keys to this authenticated account before workspace hydration.
+  const legacyCredentials: AICredentialVaultValues = getCredentialsFromSettings(
+    useAppStore.getState().aiSettings,
+    useAppStore.getState().ecosystem,
+  );
+  const accountCredentials = await loadAccountAICredentials({
+    userId,
+    allowLegacyImport: !ownerMismatch,
+    legacyValues: legacyCredentials,
+  });
+  if (requestGeneration !== generation) return;
+  useAppStore.getState().updateAISettings({
+    openaiKey: accountCredentials.openaiKey,
+    anthropicKey: accountCredentials.anthropicKey,
+    geminiKey: accountCredentials.geminiKey,
+  });
+  useAppStore.getState().updateEcosystem({ linearApiKey: accountCredentials.linearApiKey });
 
   let row = await fetchWorkspace(userId, requestGeneration);
   if (requestGeneration !== generation) return;
@@ -551,6 +590,7 @@ export function startAppCloudSync(userId: string | null): () => void {
 }
 
 export function stopAppCloudSync(): void {
+  const hadAccountSession = Boolean(currentUserId);
   generation += 1;
   currentUserId = null;
   selectedSaveCadence = 'default';
@@ -566,5 +606,13 @@ export function stopAppCloudSync(): void {
   stopStoreSubscription = null;
   if (channel) void getSupabase().removeChannel(channel);
   channel = null;
+  clearPendingAccountAICredentialsSave();
+  if (hadAccountSession) {
+    const state = useAppStore.getState();
+    if (state.aiSettings.openaiKey || state.aiSettings.anthropicKey || state.aiSettings.geminiKey) {
+      state.updateAISettings({ openaiKey: '', anthropicKey: '', geminiKey: '' });
+    }
+    if (state.ecosystem.linearApiKey) state.updateEcosystem({ linearApiKey: '' });
+  }
   status('idle');
 }

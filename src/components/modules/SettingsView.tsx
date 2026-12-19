@@ -11,6 +11,7 @@ import { GlidingTabBar, HoldToConfirmButton } from '../ui/TactileMotion';
 import { getPreferredLibraryStorage, LibraryStorage, setPreferredLibraryStorage } from '../../lib/library/libraryStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { CloudSaveCadence, getCloudSaveCadence, saveWorkspaceNow, setCloudSaveCadence, useCloudSyncStore } from '../../lib/sync/appSync';
+import { useAICredentialVaultStore } from '../../lib/auth/aiCredentialVault';
 
 export const SettingsView: React.FC = () => {
   const theme = useAppStore((s) => s.theme);
@@ -29,6 +30,8 @@ export const SettingsView: React.FC = () => {
   const adminSaveDefault = useAuthStore((s) => s.systemConfig.workspace_save_default || 'immediate');
   const cloudSaveStatus = useCloudSyncStore((s) => s.status);
   const cloudSaveMessage = useCloudSyncStore((s) => s.message);
+  const credentialVaultStatus = useAICredentialVaultStore((s) => s.status);
+  const credentialVaultMessage = useAICredentialVaultStore((s) => s.message);
   const book = useActiveBook();
 
   const [tab, setTab] = useState<'ecosystem' | 'ai' | 'workspace'>('ecosystem');
@@ -161,12 +164,12 @@ export const SettingsView: React.FC = () => {
                   <input value={ecosystem.linearTeamKey} onChange={(e) => updateEcosystem({ linearTeamKey: e.target.value })} placeholder="OMN" className="w-full px-3 py-2 rounded-lg bg-canvas border border-line font-mono text-xs text-ink" />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase font-semibold text-ink-muted mb-1">Linear Personal API Key (stored locally)</label>
+                  <label className="block text-[10px] uppercase font-semibold text-ink-muted mb-1">Linear Personal API Key (FOLIO account vault)</label>
                   <input type="password" value={ecosystem.linearApiKey} onChange={(e) => updateEcosystem({ linearApiKey: e.target.value })} placeholder="lin_api_..." className="w-full px-3 py-2 rounded-lg bg-canvas border border-line font-mono text-xs text-ink" />
                 </div>
               </div>
               <div className="text-xs text-ink-muted bg-subtle p-3 rounded-xl">
-                Serverless endpoint <span className="font-mono text-ink">/api/linear/sync.ts</span> is bundled and ready for Vercel deployment. In local preview, use <strong>Production Board → Linear Sync Payload</strong> to export issues cleanly.
+                The key is saved to your signed-in FOLIO account vault and is not included in workspace snapshots. Sign in to sync it across devices. Serverless endpoint <span className="font-mono text-ink">/api/linear/sync.ts</span> is bundled and ready for Vercel deployment. In local preview, use <strong>Production Board → Linear Sync Payload</strong> to export issues cleanly.
               </div>
             </Panel>
 
@@ -244,8 +247,20 @@ export const SettingsView: React.FC = () => {
                 <SectionEyebrow>Bring Your Own Keys + Offline Fallback</SectionEyebrow>
                 <h3 className="font-display text-2xl font-semibold text-ink">AI Provider Credentials</h3>
               </div>
-              <Badge variant="brass"><Sparkles className="w-3 h-3" /> Stored locally in browser</Badge>
+              <Badge variant={credentialVaultStatus === 'error' ? 'brass' : credentialVaultStatus === 'saved' ? 'sage' : 'outline'}>
+                <Sparkles className="w-3 h-3" />
+                {credentialVaultStatus === 'saving' || credentialVaultStatus === 'loading'
+                  ? 'Syncing account vault'
+                  : credentialVaultStatus === 'saved'
+                    ? 'Saved to account vault'
+                    : credentialVaultStatus === 'error'
+                      ? 'Vault save issue'
+                      : userId ? 'Account vault ready' : 'Sign in to save across devices'}
+              </Badge>
             </div>
+            <p className="rounded-xl bg-subtle px-3 py-2.5 text-[11px] leading-relaxed text-ink-secondary">
+              API keys save automatically to your signed-in FOLIO account, separate from your manuscript backup, and are protected by account-level database access rules. Existing browser keys are imported once when you sign in. {userId ? credentialVaultMessage : 'Sign in to make keys persist across devices. New keys entered while signed out are session-only; legacy browser keys migrate after sign-in.'}
+            </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-4 rounded-xl bg-canvas border border-accent/30 space-y-2">
                 <div className="flex items-center justify-between">

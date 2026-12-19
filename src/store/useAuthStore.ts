@@ -6,6 +6,7 @@ import {
   SystemSettings,
   UserProfile,
 } from '../lib/auth/supabaseClient';
+import { flushAccountAICredentialsSave } from '../lib/auth/aiCredentialVault';
 
 const DEMO_SESSION_KEY = 'folio_demo_mode_v1';
 
@@ -252,6 +253,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   signOut: async () => {
     const sb = getSupabase();
+    await flushAccountAICredentialsSave().catch(() => {});
     await sb.auth.signOut().catch(() => {});
     writeDemoFlag(false);
     set({

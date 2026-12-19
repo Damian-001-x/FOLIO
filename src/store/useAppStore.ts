@@ -258,8 +258,16 @@ export function persistAppSnapshot(state: AppState) {
         activeCharacterId: state.activeCharacterId,
         activeCodexId: state.activeCodexId,
         ignoredProofIssueIds: state.ignoredProofIssueIds,
-        aiSettings: state.aiSettings,
-        ecosystem: state.ecosystem,
+        aiSettings: {
+          ...state.aiSettings,
+          openaiKey: '',
+          anthropicKey: '',
+          geminiKey: '',
+        },
+        ecosystem: {
+          ...state.ecosystem,
+          linearApiKey: '',
+        },
         editorPrefs: state.editorPrefs,
         writingActivity: state.writingActivity,
       };
@@ -1495,8 +1503,16 @@ export function getAppDataSnapshot(): PersistedAppSnapshot {
     activeCharacterId: state.activeCharacterId,
     activeCodexId: state.activeCodexId,
     ignoredProofIssueIds: state.ignoredProofIssueIds,
-    aiSettings: state.aiSettings,
-    ecosystem: state.ecosystem,
+    aiSettings: {
+      ...state.aiSettings,
+      openaiKey: '',
+      anthropicKey: '',
+      geminiKey: '',
+    },
+    ecosystem: {
+      ...state.ecosystem,
+      linearApiKey: '',
+    },
     editorPrefs: state.editorPrefs,
     writingActivity: state.writingActivity,
   };
@@ -1521,7 +1537,7 @@ export function applySyncedAppSnapshot(snapshot: Partial<PersistedAppSnapshot>):
   const aiSettings = {
     ...current.aiSettings,
     ...(snapshot.aiSettings || {}),
-    // BYOK credentials remain local to each browser; never hydrate them from cloud state.
+    // Credentials are loaded separately from the account vault; preserve only the in-memory values here.
     openaiKey: current.aiSettings.openaiKey,
     anthropicKey: current.aiSettings.anthropicKey,
     geminiKey: current.aiSettings.geminiKey,
