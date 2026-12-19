@@ -227,7 +227,7 @@ interface AppActions {
   // Proofreading & Settings
   ignoreProofIssue: (issueId: string) => void;
   clearIgnoredProofIssues: () => void;
-  addAIRun: (run: Omit<AIRunRecord, 'id' | 'timestamp'>) => void;
+  addAIRun: (run: Omit<AIRunRecord, 'id' | 'timestamp'>) => string;
   updateAISettings: (patch: Partial<AIProviderSettings>) => void;
   updateRoleRouting: (role: AIPersonaRole, provider: AIProviderSettings['activeProvider']) => void;
   updateEcosystem: (patch: Partial<EcosystemSettings>) => void;
@@ -1395,10 +1395,12 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     },
 
     addAIRun: (run) => {
+      const id = uid('ai');
       updateActiveBook((b) => ({
         ...b,
-        aiHistory: [{ ...run, id: uid('ai'), timestamp: new Date().toISOString() }, ...b.aiHistory],
+        aiHistory: [{ ...run, id, timestamp: new Date().toISOString() }, ...b.aiHistory],
       }));
+      return id;
     },
 
     updateAISettings: (patch) => {

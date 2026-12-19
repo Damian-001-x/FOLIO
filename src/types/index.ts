@@ -491,6 +491,32 @@ export interface WritingActivityDay {
   edits: number;
 }
 
+export interface AIAuthorReviewItem {
+  id: string;
+  kind: 'outline' | 'chapter_draft';
+  status: 'pending' | 'approved' | 'rejected';
+  title: string;
+  summary: string;
+  createdAt: string;
+  reviewedAt?: string;
+  provider?: string;
+  model?: string;
+  aiRunId?: string;
+  outlineMode?: 'start' | 'fill' | 'continue';
+  proposedChapters?: Array<{
+    number: number;
+    title: string;
+    synopsis: string;
+    timelineLabel?: string;
+    targetWords?: number;
+    tensionScore?: number;
+  }>;
+  chapterId?: string;
+  chapterNumber?: number;
+  baseContentHash?: string;
+  draftText?: string;
+}
+
 export interface BookProject {
   id: string;
   title: string;
@@ -504,6 +530,8 @@ export interface BookProject {
   createdAt: string;
   updatedAt: string;
   chapters: Chapter[];
+  /** AI Author plans and prose stay out of the manuscript until explicitly approved. */
+  aiAuthorReviewItems?: AIAuthorReviewItem[];
   characters: Character[];
   codex: CodexEntry[];
   storyBeats: StoryBeat[];

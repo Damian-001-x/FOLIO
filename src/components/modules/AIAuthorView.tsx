@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useActiveBook, useAppStore } from '../../store/useAppStore';
 import { runAITask } from '../../lib/ai/aiEngine';
-import { AIProvider, BookProject, Chapter, CodexCategory } from '../../types';
+import { AIProvider, AIAuthorReviewItem, BookProject, Chapter, CodexCategory } from '../../types';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
 
 interface AuthorProfile {
@@ -141,6 +141,12 @@ function safeText(value: unknown, max = 5000): string {
 
 function safeStringList(value: unknown, maxItems = 12): string[] {
   return Array.isArray(value) ? value.slice(0, maxItems).map((item) => safeText(item, 240)).filter(Boolean) : [];
+}
+
+function contentFingerprint(text: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 function normalizeCanonProposals(raw: any): CanonProposal[] {
@@ -323,6 +329,9 @@ export const AIAuthorView: React.FC = () => {
   const providerLabel = proseProvider === 'gemini' ? 'Gemini' : proseProvider === 'openai' ? 'OpenAI' : proseProvider === 'anthropic' ? 'Anthropic' : 'Ollama';
   const totalWords = useMemo(() => book.chapters.reduce((sum, chapter) => sum + countWords(chapter.content), 0), [book.chapters]);
   const plannedCount = book.chapters.filter((chapter) => chapter.synopsis.trim()).length;
+  const authorReviewItems = book.aiAuthorReviewItems || [];
+  const pendingAuthorReviews = authorReviewItems.filter((item) => item.status === 'pending');
+  const pendingOutlineReview = pendingAuthorReviews.some((item) => item.kind === 'outline');
   const draftedCount = book.chapters.filter((chapter) => countWords(chapter.content) >= Math.max(250, chapter.targetWords * 0.72)).length;
   const targetChapterCount = Math.max(1, Math.ceil(book.targetTotalWords / 3200));
   const localRequirements = getBookRequirements(book, profile.brief);
@@ -510,6 +519,76 @@ export const AIAuthorView: React.FC = () => {
         tensionScore: Math.min(10, Math.max(1, Number(item.tensionScore) || 5)),
         status: 'outline',
       });
+    }
+  };
+
+  const queueOutlineForReview = (plan: AuthorPlan, mode: 'start' | 'fill' | 'continue', provider: string, model: string, aiRunId: string) => {
+    const latest = getLatestBook();
+    const startNumber = mode === 'start' ? 1 : latest.chapters.length + 1;
+    const seen = new Set<number>();
+    const proposedChapters = (Array.isArray(plan.chapters) ? plan.chapters : []).flatMap((item, index) => {
+      const number = Math.max(1, Number(item.number) || startNumber + index);
+      const existing = latest.chapters.find((chapter) => chapter.number === number);
+      if (seen.has(number) || (mode === 'fill' ? !existing || existing.synopsis.trim() : Boolean(existing))) return [];
+      seen.add(number);
+      return [{
+        number,
+        title: safeText(item.title, 180) || `Chapter ${number}`,
+        synopsis: safeText(item.synopsis, 3000),
+        timelineLabel: safeText(item.timelineLabel, 120) || 'Unscheduled',
+        targetWords: Math.min(7000, Math.max(500, Number(item.targetWords) || 3200)),
+        tensionScore: Math.min(10, Math.max(1, Number(item.tensionScore) || 5)),
+      }];
+    }).filter((item) => item.synopsis);
+    if (!proposedChapters.length) throw new Error('AI Author did not return any new, usable chapter plans to review.');
+    const review: AIAuthorReviewItem = {
+      id: `author-outline-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      kind: 'outline',
+      status: 'pending',
+      title: mode === 'fill' ? 'Complete missing chapter plans' : mode === 'continue' ? 'Plan the next story arc' : 'Propose the initial outline',
+      summary: safeText(plan.assessment, 1000) || `${proposedChapters.length} chapter plan${proposedChapters.length === 1 ? '' : 's'} awaiting review.`,
+      createdAt: new Date().toISOString(),
+      provider,
+      model,
+      aiRunId,
+      outlineMode: mode,
+      proposedChapters,
+    };
+    updateBook(book.id, { aiAuthorReviewItems: [...(latest.aiAuthorReviewItems || []), review] });
+    return proposedChapters.length;
+  };
+
+  const setAuthorReviewState = (itemId: string, status: 'approved' | 'rejected') => {
+    const latest = getLatestBook();
+    const item = (latest.aiAuthorReviewItems || []).find((review) => review.id === itemId);
+    if (!item || item.status !== 'pending') return;
+    try {
+      if (status === 'approved' && item.kind === 'outline') {
+        if (!item.outlineMode || !item.proposedChapters?.length) throw new Error('This outline review is incomplete. Reject it and request a fresh plan.');
+        applyOutline({ chapters: item.proposedChapters }, item.outlineMode);
+      } else if (status === 'approved' && item.kind === 'chapter_draft') {
+        const chapter = latest.chapters.find((candidate) => candidate.id === item.chapterId);
+        if (!chapter) throw new Error('The target chapter no longer exists. This draft was not applied.');
+        if (contentFingerprint(chapter.content) !== item.baseContentHash) throw new Error('The manuscript changed after this draft was generated. Reject this stale draft and run AI Author again.');
+        const updatedContent = chapter.content.trimEnd() ? `${chapter.content.trimEnd()}\n\n${item.draftText || ''}` : item.draftText || '';
+        if (chapter.content.trim()) createSnapshot(chapter.id, `Before approved AI Author draft · ${new Date().toLocaleString()}`);
+        updateChapter(chapter.id, {
+          content: updatedContent,
+          status: countWords(updatedContent) >= chapter.targetWords * 0.72 ? 'first_draft' : 'drafting',
+        });
+      }
+      const afterApply = getLatestBook();
+      updateBook(book.id, {
+        aiAuthorReviewItems: (afterApply.aiAuthorReviewItems || []).map((review) => review.id === itemId
+          ? { ...review, status, reviewedAt: new Date().toISOString(), draftText: undefined, proposedChapters: undefined }
+          : review),
+        aiHistory: item.aiRunId && status === 'approved'
+          ? afterApply.aiHistory.map((run) => run.id === item.aiRunId ? { ...run, applied: true } : run)
+          : afterApply.aiHistory,
+      });
+      pushToast(status === 'approved' ? 'AI Author changes approved and applied to the manuscript.' : 'AI Author changes rejected; manuscript unchanged.', status === 'approved' ? 'success' : 'info');
+    } catch (error) {
+      setReport(error instanceof Error ? error.message : 'Could not review this AI Author submission.');
     }
   };
 
@@ -845,7 +924,11 @@ export const AIAuthorView: React.FC = () => {
       return;
     }
     if (!profile.authorized) {
-      setReport('Authorize AI Author to add plans and drafts to this book before activation. It will not replace existing chapter text.');
+      setReport('Authorize AI Author to prepare chapter plans and draft submissions for review. Nothing is added to the manuscript until you approve it.');
+      return;
+    }
+    if (pendingOutlineReview) {
+      setReport('Review the pending chapter plan before asking AI Author to create another outline.');
       return;
     }
 
@@ -873,7 +956,8 @@ export const AIAuthorView: React.FC = () => {
 
       if (planMode) {
         addProgress(planMode === 'fill' ? 'Completing missing chapter plans without changing existing text…' : planMode === 'continue' ? 'Planning the next story arc after the drafted chapters…' : 'Building the initial chapter outline from your book brief…');
-        const plan = await requestPlan(buildPlanningPrompt(currentBook, profile.brief, planMode));
+        const planningPrompt = buildPlanningPrompt(currentBook, profile.brief, planMode);
+        const plan = await requestPlan(planningPrompt);
         if (stopRequested.current) return;
         const questions = Array.isArray(plan.requiredInput) ? plan.requiredInput.map((item) => String(item).trim()).filter(Boolean) : [];
         if (questions.length) {
@@ -881,9 +965,11 @@ export const AIAuthorView: React.FC = () => {
           setReport(plan.assessment || 'The AI Author needs a few decisions before it can continue. Answer the questions below in the Author Brief, then resume.');
           return;
         }
-        applyOutline(plan, planMode);
-        currentBook = getLatestBook();
-        addProgress(planMode === 'fill' ? 'Chapter synopses and timeline notes have been added.' : `${plan.chapters?.length || 0} chapter plans have been added to the binder.`);
+        const aiRunId = addAIRun({ provider: 'gemini', model: aiSettings.geminiModel, role: 'dev_editor', prompt: planningPrompt, output: JSON.stringify(plan), applied: false });
+        const planCount = queueOutlineForReview(plan, planMode, 'gemini', aiSettings.geminiModel, aiRunId);
+        setReport(`${planCount} chapter plan${planCount === 1 ? '' : 's'} queued for review. Approve the outline below before AI Author drafts from it.`);
+        addProgress(`${planCount} chapter plan${planCount === 1 ? '' : 's'} waiting for review.`);
+        return;
       }
 
       for (let index = 0; index < profile.chaptersPerPass; index += 1) {
@@ -891,6 +977,7 @@ export const AIAuthorView: React.FC = () => {
         currentBook = getLatestBook();
         const nextChapter = currentBook.chapters.find((chapter) => {
           if (!chapter.synopsis.trim()) return false;
+          if ((currentBook.aiAuthorReviewItems || []).some((item) => item.status === 'pending' && item.kind === 'chapter_draft' && item.chapterId === chapter.id)) return false;
           const words = countWords(chapter.content);
           return words < Math.max(250, chapter.targetWords * 0.72);
         });
@@ -923,35 +1010,51 @@ export const AIAuthorView: React.FC = () => {
         }
         const cleanDraft = result.text.split('\n—\n*Offline Studio Note')[0].trim();
         if (!cleanDraft || cleanDraft.startsWith('⚠️')) throw new Error('The writing model did not return a usable chapter draft. No text was saved.');
-        const updatedContent = existingWords ? `${nextChapter.content.trimEnd()}\n\n${cleanDraft}` : cleanDraft;
-        const totalChapterWords = countWords(updatedContent);
-        updateChapter(nextChapter.id, {
-          content: updatedContent,
-          status: totalChapterWords >= nextChapter.targetWords * 0.72 ? 'first_draft' : 'drafting',
-        });
-        addAIRun({
+        const aiRunId = addAIRun({
           provider: result.providerUsed,
           model: result.modelUsed,
           role: 'coauthor',
           chapterId: nextChapter.id,
           prompt,
           output: cleanDraft,
-          applied: true,
+          applied: false,
         });
-        addProgress(`Saved ${countWords(cleanDraft).toLocaleString()} new words to Chapter ${nextChapter.number}.`);
+        const latestAfterGeneration = getLatestBook();
+        const review: AIAuthorReviewItem = {
+          id: `author-draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+          kind: 'chapter_draft',
+          status: 'pending',
+          title: `${existingWords ? 'Continue' : 'Draft'} Chapter ${nextChapter.number}: ${nextChapter.title}`,
+          summary: `${countWords(cleanDraft).toLocaleString()} words prepared for review; the manuscript is unchanged until approval.`,
+          createdAt: new Date().toISOString(),
+          provider: result.providerUsed,
+          model: result.modelUsed,
+          aiRunId,
+          chapterId: nextChapter.id,
+          chapterNumber: nextChapter.number,
+          baseContentHash: contentFingerprint(nextChapter.content),
+          draftText: cleanDraft,
+        };
+        updateBook(book.id, { aiAuthorReviewItems: [...(latestAfterGeneration.aiAuthorReviewItems || []), review] });
+        addProgress(`${countWords(cleanDraft).toLocaleString()} words for Chapter ${nextChapter.number} queued for review.`);
       }
 
       if (!stopRequested.current) {
         const finalBook = getLatestBook();
-        const next = finalBook.chapters.find((chapter) => chapter.synopsis.trim() && countWords(chapter.content) < Math.max(250, chapter.targetWords * 0.72));
+        const pendingReviews = (finalBook.aiAuthorReviewItems || []).filter((item) => item.status === 'pending');
+        const next = finalBook.chapters.find((chapter) => chapter.synopsis.trim()
+          && countWords(chapter.content) < Math.max(250, chapter.targetWords * 0.72)
+          && !pendingReviews.some((item) => item.kind === 'chapter_draft' && item.chapterId === chapter.id));
         const total = finalBook.chapters.reduce((sum, chapter) => sum + countWords(chapter.content), 0);
-        setReport(next
-          ? `Pass complete. ${next.title} is next in the authoring queue. ${planMode ? 'The outline is in the binder; ' : ''}${total.toLocaleString()} manuscript words are now on the page.`
-          : total >= finalBook.targetTotalWords
-            ? `The manuscript has reached its ${finalBook.targetTotalWords.toLocaleString()}-word target. Review the draft and tell AI Author what to revise next.`
-            : 'Pass complete. All currently planned chapters are drafted; AI Author will plan the next story arc on the next pass.');
+        setReport(pendingReviews.length
+          ? `Pass complete. ${pendingReviews.length} AI Author change${pendingReviews.length === 1 ? '' : 's'} are waiting for your review; nothing has been added to the manuscript yet.`
+          : next
+            ? `Pass complete. ${next.title} is next in the authoring queue. ${total.toLocaleString()} manuscript words are currently on the page.`
+            : total >= finalBook.targetTotalWords
+              ? `The manuscript has reached its ${finalBook.targetTotalWords.toLocaleString()}-word target. Review the draft and tell AI Author what to revise next.`
+              : 'Pass complete. All currently planned chapters are drafted; AI Author will plan the next story arc on the next pass.');
       } else {
-        setReport('AI Author paused. Any chapter text already safely saved remains in the manuscript.');
+        setReport('AI Author paused. Any completed plans or chapter drafts remain in the review queue; the manuscript is unchanged until approval.');
       }
       setLastRunAt(new Date().toISOString());
     } catch (error) {
@@ -994,7 +1097,7 @@ export const AIAuthorView: React.FC = () => {
               <div>
                 <SectionEyebrow>Author’s Direction</SectionEyebrow>
                 <h2 className="mt-1 font-display text-2xl font-semibold text-ink">Set the creative brief</h2>
-                <p className="mt-1 text-xs text-ink-muted">This guides the AI but your manuscript, Cast Bible, Codex, outline, and timeline stay its primary source of truth.</p>
+                <p className="mt-1 text-xs text-ink-muted">This guides AI Author while your manuscript and story bible remain canon. New outlines and prose are staged for review; approval is required before they enter the manuscript.</p>
               </div>
               <BookOpen className="h-5 w-5 shrink-0 text-accent" />
             </div>
@@ -1016,12 +1119,12 @@ export const AIAuthorView: React.FC = () => {
               </label>
               <div className="rounded-xl border border-line bg-subtle/60 p-3 text-[11px] leading-relaxed text-ink-secondary">
                 <div className="flex items-center gap-1.5 font-semibold text-ink"><ShieldCheck className="h-3.5 w-3.5 text-sage" /> Protected by default</div>
-                It will never replace existing prose. It may add a plan or continue a chapter that is still below its target, and saves each finished pass to the book.
+                AI Author cannot write directly into the manuscript. Plans and draft text stay in the review queue until you approve each change.
               </div>
             </div>
             <label className="flex items-start gap-2 rounded-xl border border-line bg-canvas p-3 text-xs leading-relaxed text-ink-secondary">
               <input type="checkbox" checked={profile.authorized} onChange={(event) => updateProfile({ authorized: event.target.checked })} className="mt-0.5 rounded accent-[var(--accent)]" />
-              <span>I authorize AI Author to create chapter plans and save new or continuing chapter drafts in this book when I activate it.</span>
+              <span>I authorize AI Author to prepare chapter plans and new or continuing chapter drafts for review. It will not change manuscript text until a reviewer approves each change.</span>
             </label>
             <div className="flex flex-wrap items-center gap-2">
               {!profile.enabled ? (
@@ -1080,6 +1183,48 @@ export const AIAuthorView: React.FC = () => {
               {!book.chapters.length && <p className="text-xs text-ink-muted">The first authoring pass will plan chapters from your brief.</p>}
             </div>
             <Button variant="outline" size="sm" onClick={() => setActiveNav('manuscript')} className="w-full justify-center"><ArrowRight className="h-3.5 w-3.5" /> Open Manuscript Binder</Button>
+          </Panel>
+
+          <Panel className="p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <SectionEyebrow>Book Review Queue</SectionEyebrow>
+                <h2 className="mt-1 font-display text-xl font-semibold text-ink">Approve AI Author changes</h2>
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">Review proposed outlines and chapter prose here. Approval applies an outline to the book or pushes prose into the manuscript; rejection leaves the book unchanged.</p>
+              </div>
+              <Badge variant={pendingAuthorReviews.length ? 'brass' : 'sage'}>{pendingAuthorReviews.length} pending</Badge>
+            </div>
+            {!authorReviewItems.length && <p className="rounded-lg bg-canvas p-3 text-xs text-ink-muted">No AI Author submissions yet. Run a pass to prepare an outline or draft for review.</p>}
+            <div className="space-y-2">
+              {authorReviewItems.slice().reverse().map((item) => (
+                <div key={item.id} className={`rounded-xl border p-3 ${item.status === 'pending' ? 'border-line bg-canvas' : 'border-line/60 bg-subtle/50 opacity-80'}`}>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold text-ink">{item.title}</span>
+                    <Badge variant={item.status === 'pending' ? 'brass' : item.status === 'approved' ? 'sage' : 'outline'}>{item.status}</Badge>
+                    <Badge variant="outline">{item.kind === 'outline' ? 'Outline' : 'Chapter draft'}</Badge>
+                    {item.chapterNumber && <Badge variant="outline">Ch. {item.chapterNumber}</Badge>}
+                  </div>
+                  <p className="mt-1 text-[10px] leading-relaxed text-ink-secondary">{item.summary}</p>
+                  <div className="mt-1 text-[9px] text-ink-muted">{new Date(item.createdAt).toLocaleString()}{item.provider ? ` · ${item.provider}` : ''}{item.model ? ` · ${item.model}` : ''}</div>
+                  {item.status === 'pending' && <details className="mt-2">
+                    <summary className="cursor-pointer text-[10px] font-medium text-accent">Review full proposal</summary>
+                    {item.kind === 'outline' ? (
+                      <div className="mt-2 space-y-2">
+                        {item.proposedChapters?.map((chapter) => <div key={`${item.id}-${chapter.number}`} className="rounded-lg bg-subtle/70 p-2.5">
+                          <div className="text-[11px] font-semibold text-ink">Chapter {chapter.number}: {chapter.title}</div>
+                          <p className="mt-1 whitespace-pre-wrap text-[10px] leading-relaxed text-ink-secondary">{chapter.synopsis}</p>
+                          <div className="mt-1 text-[9px] text-ink-muted">{chapter.timelineLabel || 'Unscheduled'} · {chapter.targetWords || 3200} target words</div>
+                        </div>)}
+                      </div>
+                    ) : <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-subtle/70 p-3 text-[10px] leading-relaxed text-ink-secondary">{item.draftText}</pre>}
+                  </details>}
+                  {item.status === 'pending' && <div className="mt-2 flex flex-wrap gap-1.5">
+                    <Button size="sm" variant="primary" onClick={() => setAuthorReviewState(item.id, 'approved')}><Check className="h-3 w-3" /> {item.kind === 'outline' ? 'Approve & add outline' : 'Approve & push to manuscript'}</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setAuthorReviewState(item.id, 'rejected')}><X className="h-3 w-3" /> Reject</Button>
+                  </div>}
+                </div>
+              ))}
+            </div>
           </Panel>
 
           <Panel className="p-5 space-y-4">
