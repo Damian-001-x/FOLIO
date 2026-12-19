@@ -798,16 +798,16 @@ export const AIAuthorView: React.FC = () => {
           <Panel className="p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <SectionEyebrow>Status & Suggested Actions</SectionEyebrow>
+                <SectionEyebrow>Authoring Status</SectionEyebrow>
                 <h2 className="mt-1 font-display text-xl font-semibold text-ink">Book health check</h2>
-                <p className="mt-1 text-[11px] text-ink-muted">Progress and metadata checks are live; run an AI review for continuity, structure, and prioritized next steps.</p>
+                <p className="mt-1 text-[11px] text-ink-muted">Live progress indicators plus an AI review for continuity, structure, pacing, and story consistency.</p>
               </div>
               <Button size="sm" variant="primary" onClick={() => void runBookHealthCheck()} disabled={auditRunning || running}>
                 {auditRunning ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : audit ? <RefreshCw className="h-3.5 w-3.5" /> : <ClipboardCheck className="h-3.5 w-3.5" />}
                 {auditRunning ? 'Checking…' : audit ? 'Refresh check' : 'Check book'}
               </Button>
             </div>
-            {auditError && <div className="rounded-lg border border-danger/30 bg-danger-soft/30 p-2.5 text-[11px] text-danger">{auditError}</div>}
+            {auditError && !correctionComposerOpen && <div className="rounded-lg border border-danger/30 bg-danger-soft/30 p-2.5 text-[11px] text-danger">{auditError}</div>}
             <div className="flex items-center justify-between gap-2">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">Workspace checks</div>
               <Badge variant={localChecks.some((check) => check.status === 'blocked') ? 'danger' : localChecks.some((check) => check.status === 'needs_attention') ? 'brass' : 'sage'}>
@@ -823,110 +823,116 @@ export const AIAuthorView: React.FC = () => {
                 </div>
               ))}
             </div>
-
             {audit && (
-              <>
-                <div className="border-t border-line pt-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">AI editorial statuses · {providerLabel}</div>
-                    <Badge variant={checkTone(audit.status)}>{checkLabel(audit.status)}</Badge>
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{audit.summary}</p>
-                  <div className="mt-3 space-y-2">
-                    {audit.checks.map((check) => (
-                      <div key={check.id} className="flex items-start gap-2">
-                        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${check.status === 'on_track' ? 'bg-sage' : check.status === 'blocked' ? 'bg-danger' : 'bg-brass'}`} />
-                        <div className="min-w-0 flex-1"><div className="text-xs font-medium text-ink">{check.label}</div><p className="text-[10px] leading-relaxed text-ink-muted">{check.detail}</p></div>
-                        <Badge variant={checkTone(check.status)}>{checkLabel(check.status)}</Badge>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="mt-2 text-[10px] text-ink-muted">Checked {new Date(audit.checkedAt).toLocaleString()}</div>
+              <div className="border-t border-line pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">AI editorial statuses · {providerLabel}</div>
+                  <Badge variant={checkTone(audit.status)}>{checkLabel(audit.status)}</Badge>
                 </div>
-
-                <div className="border-t border-line pt-3">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">Suggested actions · {openActions.length} open</div>
-                    <button onClick={() => { setSelectedActionId('manual'); setCorrectionInstruction(''); setCorrectionExcerpt(''); setCorrectionPreview(null); }} className="text-[10px] font-medium text-accent hover:underline">Targeted correction</button>
-                  </div>
-                  {!audit.actions.length && <p className="text-xs text-ink-muted">No recommendations yet. Refresh the check after adding more book material.</p>}
-                  <div className="space-y-2">
-                    {audit.actions.map((action) => {
-                      const actionChapter = action.chapterNumber ? book.chapters.find((chapter) => chapter.number === action.chapterNumber) : undefined;
-                      return (
-                        <div key={action.id} className={`rounded-xl border p-3 ${action.state === 'open' ? 'border-line bg-canvas' : 'border-line/60 bg-subtle/50 opacity-75'}`}>
-                          <div className="flex items-start gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5"><span className="text-xs font-semibold text-ink">{action.title}</span><Badge variant={action.priority === 'high' ? 'danger' : action.priority === 'medium' ? 'brass' : 'outline'}>{action.priority}</Badge>{action.chapterNumber && <Badge variant="outline">Ch. {action.chapterNumber}</Badge>}</div>
-                              <p className="mt-1 text-[10px] leading-relaxed text-ink-secondary">{action.description}</p>
-                              <div className="mt-1 text-[9px] uppercase tracking-wide text-ink-muted">{action.category} · {action.state}</div>
-                            </div>
-                          </div>
-                          {action.state === 'open' && (
-                            <div className="mt-2 flex flex-wrap gap-1.5">
-                              {actionChapter && <Button size="sm" variant="ghost" onClick={() => { selectChapter(actionChapter.id); setActiveNav('manuscript'); }}><ArrowRight className="h-3 w-3" /> Open chapter</Button>}
-                              <Button size="sm" variant="ghost" onClick={() => {
-                                const direction = `${action.title}: ${action.description}`;
-                                updateProfile({ brief: [profile.brief.trim(), direction].filter(Boolean).join('\n\n') });
-                                updateActionState(action.id, 'done');
-                                pushToast('Suggestion added to the author direction and marked done.', 'success');
-                              }}><Check className="h-3 w-3" /> Add to direction</Button>
-                              <Button size="sm" variant="outline" onClick={() => {
-                                setSelectedActionId(action.id);
-                                setCorrectionInstruction(`${action.title}. ${action.description}`);
-                                setCorrectionExcerpt('');
-                                setCorrectionPreview(null);
-                                if (actionChapter) setCorrectionChapterId(actionChapter.id);
-                              }}><Wand2 className="h-3 w-3" /> Prepare correction</Button>
-                              <button title="Mark done" onClick={() => updateActionState(action.id, 'done')} className="rounded-md p-1.5 text-sage hover:bg-sage-soft"><Check className="h-3.5 w-3.5" /></button>
-                              <button title="Dismiss" onClick={() => updateActionState(action.id, 'dismissed')} className="rounded-md p-1.5 text-ink-muted hover:bg-subtle"><X className="h-3.5 w-3.5" /></button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </>
-            )}
-
-            {correctionComposerOpen && (
-              <div className="space-y-3 rounded-xl border border-accent/30 bg-accent-soft/20 p-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div><div className="flex items-center gap-1.5 text-xs font-semibold text-ink"><Wand2 className="h-3.5 w-3.5 text-accent" /> Targeted correction preview</div><p className="mt-1 text-[10px] leading-relaxed text-ink-muted">AI changes only an exact passage you supply. Review it first; accepting creates a restorable chapter snapshot.</p></div>
-                  <button onClick={() => { setSelectedActionId(''); setCorrectionPreview(null); }} title="Close correction panel" className="rounded-md p-1 text-ink-muted hover:bg-subtle"><X className="h-3.5 w-3.5" /></button>
-                </div>
-                <label className="block text-[10px] font-medium text-ink-secondary">Chapter
-                  <select value={correctionChapterId} onChange={(event) => setCorrectionChapterId(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs text-ink">
-                    {book.chapters.map((chapter) => <option key={chapter.id} value={chapter.id}>Ch. {chapter.number} · {chapter.title}</option>)}
-                  </select>
-                </label>
-                <label className="block text-[10px] font-medium text-ink-secondary">What should improve?
-                  <textarea rows={2} value={correctionInstruction} onChange={(event) => setCorrectionInstruction(event.target.value)} placeholder="e.g. Make the character's decision clearer without explaining their feelings…" className="mt-1 w-full resize-y rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-muted" />
-                </label>
-                <label className="block text-[10px] font-medium text-ink-secondary">Exact passage to revise (max 1,800 characters)
-                  <textarea rows={4} value={correctionExcerpt} onChange={(event) => setCorrectionExcerpt(event.target.value)} placeholder="Paste a unique excerpt from the selected chapter. AI Author won't replace text outside this selection." className="mt-1 w-full resize-y rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-muted" />
-                </label>
-                <Button size="sm" variant="primary" onClick={() => void prepareCorrection(selectedAction)} disabled={correctionRunning || !book.chapters.length}>
-                  {correctionRunning ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                  {correctionRunning ? 'Preparing preview…' : 'Generate correction preview'}
-                </Button>
-                {correctionPreview && (
-                  <div className="space-y-2 border-t border-line pt-3">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted"><Clock3 className="h-3 w-3" /> {correctionPreview.provider} · {correctionPreview.model} · not applied yet</div>
-                    <div className="grid grid-cols-1 gap-2">
-                      <div className="rounded-lg bg-canvas p-2.5"><div className="mb-1 text-[9px] font-bold uppercase tracking-wide text-ink-muted">Before</div><p className="whitespace-pre-wrap text-[11px] leading-relaxed text-ink-secondary">{correctionPreview.original}</p></div>
-                      <div className="rounded-lg border border-sage/30 bg-sage-soft/20 p-2.5"><div className="mb-1 text-[9px] font-bold uppercase tracking-wide text-sage">Proposed</div><p className="whitespace-pre-wrap text-[11px] leading-relaxed text-ink">{correctionPreview.revised}</p></div>
+                <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{audit.summary}</p>
+                <div className="mt-3 space-y-2">
+                  {audit.checks.map((check) => (
+                    <div key={check.id} className="flex items-start gap-2">
+                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${check.status === 'on_track' ? 'bg-sage' : check.status === 'blocked' ? 'bg-danger' : 'bg-brass'}`} />
+                      <div className="min-w-0 flex-1"><div className="text-xs font-medium text-ink">{check.label}</div><p className="text-[10px] leading-relaxed text-ink-muted">{check.detail}</p></div>
+                      <Badge variant={checkTone(check.status)}>{checkLabel(check.status)}</Badge>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" variant="primary" onClick={applyCorrection}><Check className="h-3.5 w-3.5" /> Accept & save snapshot</Button>
-                      <Button size="sm" variant="outline" onClick={() => setCorrectionPreview(null)}><X className="h-3.5 w-3.5" /> Discard preview</Button>
-                    </div>
-                  </div>
-                )}
+                  ))}
+                </div>
+                <div className="mt-2 text-[10px] text-ink-muted">Checked {new Date(audit.checkedAt).toLocaleString()}</div>
               </div>
             )}
           </Panel>
+
+          <Panel className="p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <SectionEyebrow>Next Steps</SectionEyebrow>
+                <h2 className="mt-1 font-display text-xl font-semibold text-ink">Suggested actions</h2>
+                <p className="mt-1 text-[11px] text-ink-muted">Recommendations stay in your control: apply one to your brief, open its chapter, or prepare a focused correction.</p>
+              </div>
+              <div className="flex items-center gap-2">
+                {audit && <Badge variant={openActions.length ? 'brass' : 'sage'}>{openActions.length} open</Badge>}
+                <button onClick={() => { setSelectedActionId('manual'); setCorrectionInstruction(''); setCorrectionExcerpt(''); setCorrectionPreview(null); }} className="text-[10px] font-medium text-accent hover:underline">New correction</button>
+              </div>
+            </div>
+            {!audit && <p className="rounded-lg bg-canvas p-3 text-xs leading-relaxed text-ink-muted">Run a book health check to generate prioritized actions. You can also start a targeted correction here at any time.</p>}
+            {audit && !audit.actions.length && <p className="rounded-lg bg-canvas p-3 text-xs text-ink-muted">No recommendations yet. Refresh the check after adding more book material.</p>}
+            <div className="space-y-2">
+              {audit?.actions.map((action) => {
+                const actionChapter = action.chapterNumber ? book.chapters.find((chapter) => chapter.number === action.chapterNumber) : undefined;
+                return (
+                  <div key={action.id} className={`rounded-xl border p-3 ${action.state === 'open' ? 'border-line bg-canvas' : 'border-line/60 bg-subtle/50 opacity-75'}`}>
+                    <div className="flex items-start gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5"><span className="text-xs font-semibold text-ink">{action.title}</span><Badge variant={action.priority === 'high' ? 'danger' : action.priority === 'medium' ? 'brass' : 'outline'}>{action.priority}</Badge>{action.chapterNumber && <Badge variant="outline">Ch. {action.chapterNumber}</Badge>}</div>
+                        <p className="mt-1 text-[10px] leading-relaxed text-ink-secondary">{action.description}</p>
+                        <div className="mt-1 text-[9px] uppercase tracking-wide text-ink-muted">{action.category} · {action.state}</div>
+                      </div>
+                    </div>
+                    {action.state === 'open' && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {actionChapter && <Button size="sm" variant="ghost" onClick={() => { selectChapter(actionChapter.id); setActiveNav('manuscript'); }}><ArrowRight className="h-3 w-3" /> Open chapter</Button>}
+                        <Button size="sm" variant="ghost" onClick={() => {
+                          const direction = `${action.title}: ${action.description}`;
+                          updateProfile({ brief: [profile.brief.trim(), direction].filter(Boolean).join('\n\n') });
+                          updateActionState(action.id, 'done');
+                          pushToast('Suggestion added to the author direction and marked done.', 'success');
+                        }}><Check className="h-3 w-3" /> Add to direction</Button>
+                        <Button size="sm" variant="outline" onClick={() => {
+                          setSelectedActionId(action.id);
+                          setCorrectionInstruction(`${action.title}. ${action.description}`);
+                          setCorrectionExcerpt('');
+                          setCorrectionPreview(null);
+                          if (actionChapter) setCorrectionChapterId(actionChapter.id);
+                        }}><Wand2 className="h-3 w-3" /> Prepare correction</Button>
+                        <button title="Mark done" onClick={() => updateActionState(action.id, 'done')} className="rounded-md p-1.5 text-sage hover:bg-sage-soft"><Check className="h-3.5 w-3.5" /></button>
+                        <button title="Dismiss" onClick={() => updateActionState(action.id, 'dismissed')} className="rounded-md p-1.5 text-ink-muted hover:bg-subtle"><X className="h-3.5 w-3.5" /></button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </Panel>
+
+          {correctionComposerOpen && (
+            <Panel className="p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div><SectionEyebrow>Correction Desk</SectionEyebrow><h2 className="mt-1 flex items-center gap-2 font-display text-xl font-semibold text-ink"><Wand2 className="h-4 w-4 text-accent" /> Targeted revision</h2><p className="mt-1 text-[11px] leading-relaxed text-ink-muted">AI changes only the exact passage you supply. Review the preview first; accepting creates a restorable chapter snapshot.</p></div>
+                <button onClick={() => { setSelectedActionId(''); setCorrectionPreview(null); }} title="Close correction panel" className="rounded-md p-1 text-ink-muted hover:bg-subtle"><X className="h-3.5 w-3.5" /></button>
+              </div>
+              {auditError && <div className="rounded-lg border border-danger/30 bg-danger-soft/30 p-2.5 text-[11px] text-danger">{auditError}</div>}
+              <label className="block text-[10px] font-medium text-ink-secondary">Chapter
+                <select value={correctionChapterId} onChange={(event) => setCorrectionChapterId(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs text-ink">
+                  {book.chapters.map((chapter) => <option key={chapter.id} value={chapter.id}>Ch. {chapter.number} · {chapter.title}</option>)}
+                </select>
+              </label>
+              <label className="block text-[10px] font-medium text-ink-secondary">What should improve?
+                <textarea rows={2} value={correctionInstruction} onChange={(event) => setCorrectionInstruction(event.target.value)} placeholder="e.g. Make the character's decision clearer without explaining their feelings…" className="mt-1 w-full resize-y rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-muted" />
+              </label>
+              <label className="block text-[10px] font-medium text-ink-secondary">Exact passage to revise (max 1,800 characters)
+                <textarea rows={4} value={correctionExcerpt} onChange={(event) => setCorrectionExcerpt(event.target.value)} placeholder="Paste a unique excerpt from the selected chapter. AI Author won't replace text outside this selection." className="mt-1 w-full resize-y rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-muted" />
+              </label>
+              <Button size="sm" variant="primary" onClick={() => void prepareCorrection(selectedAction)} disabled={correctionRunning || !book.chapters.length}>
+                {correctionRunning ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                {correctionRunning ? 'Preparing preview…' : 'Generate correction preview'}
+              </Button>
+              {correctionPreview && (
+                <div className="space-y-2 border-t border-line pt-3">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted"><Clock3 className="h-3 w-3" /> {correctionPreview.provider} · {correctionPreview.model} · not applied yet</div>
+                  <div className="grid grid-cols-1 gap-2">
+                    <div className="rounded-lg bg-canvas p-2.5"><div className="mb-1 text-[9px] font-bold uppercase tracking-wide text-ink-muted">Before</div><p className="whitespace-pre-wrap text-[11px] leading-relaxed text-ink-secondary">{correctionPreview.original}</p></div>
+                    <div className="rounded-lg border border-sage/30 bg-sage-soft/20 p-2.5"><div className="mb-1 text-[9px] font-bold uppercase tracking-wide text-sage">Proposed</div><p className="whitespace-pre-wrap text-[11px] leading-relaxed text-ink">{correctionPreview.revised}</p></div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="primary" onClick={applyCorrection}><Check className="h-3.5 w-3.5" /> Accept & save snapshot</Button>
+                    <Button size="sm" variant="outline" onClick={() => setCorrectionPreview(null)}><X className="h-3.5 w-3.5" /> Discard preview</Button>
+                  </div>
+                </div>
+              )}
+            </Panel>
+          )}
 
           <Panel className="p-5 space-y-3">
             <div className="flex items-center justify-between gap-2"><SectionEyebrow>Latest Author Report</SectionEyebrow>{lastRunAt && <span className="text-[10px] text-ink-muted">{new Date(lastRunAt).toLocaleString()}</span>}</div>
