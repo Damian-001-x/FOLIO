@@ -8,6 +8,7 @@ export type NavModule =
   | 'architect'
   | 'characters'
   | 'codex'
+  | 'outsource'
   | 'proofread'
   | 'narrative-lab'
   | 'ai-studio'
@@ -266,6 +267,39 @@ export interface CodexEntry {
   sourceUrl?: string;
 }
 
+export type OutsourcedKind = 'character' | 'lore' | 'location';
+
+export interface OutsourceReference {
+  title: string;
+  url: string;
+  extract: string;
+  /** Where the reference came from: encyclopedia or fan wiki. */
+  source?: 'wikipedia' | 'fandom';
+  /** Human label for the source wiki, e.g. "Witcher Wiki". */
+  sourceLabel?: string;
+}
+
+export interface OutsourcedItem {
+  id: string;
+  kind: OutsourcedKind;
+  plotPoint: string;
+  name: string;
+  summary: string;
+  status: 'pending' | 'approved' | 'rejected';
+  isGlobal: boolean;
+  references: OutsourceReference[];
+  /** Research agent synthesis grounded in the references. */
+  researchBrief?: string;
+  keyFacts?: Array<{ fact: string; sourceUrl?: string }>;
+  authenticityNotes?: string[];
+  suggestedAngles?: string[];
+  imageUrl?: string;
+  imageSource?: 'ai' | 'upload' | 'none';
+  characterDraft?: Character;
+  codexDraft?: Omit<CodexEntry, 'id'>;
+  createdAt: string;
+}
+
 export interface PipelineTask {
   id: string;
   title: string;
@@ -380,6 +414,7 @@ export type AIPersonaRole =
   | 'dialogue_coach'
   | 'continuity'
   | 'art_director'
+  | 'researcher'
   | 'publicist';
 
 export interface AIRunRecord {
@@ -398,6 +433,8 @@ export interface AIProviderSettings {
   activeProvider: AIProvider;
   dossierProvider?: AIProvider;
   imageProvider?: 'openai' | 'gemini' | 'prompt_only';
+  /** When on, plot point outsourcing (research + generation) runs on Gemini. */
+  outsourceUseGemini?: boolean;
   openaiKey: string;
   openaiModel: string;
   openaiDossierModel?: string;
@@ -447,6 +484,12 @@ export interface WordVelocityPoint {
   goal: number;
 }
 
+export interface WritingActivityDay {
+  wordsAdded: number;
+  wordsRemoved: number;
+  edits: number;
+}
+
 export interface BookProject {
   id: string;
   title: string;
@@ -473,6 +516,9 @@ export interface BookProject {
   velocity: WordVelocityPoint[];
   aiHistory: AIRunRecord[];
   activeFramework: StoryFramework;
+  /** Global books are internet-referenced: outsourced plot points are grounded in live web sources. */
+  isGlobal?: boolean;
+  outsourcedItems?: OutsourcedItem[];
 }
 
 export interface AppState {
@@ -483,6 +529,8 @@ export interface AppState {
   focusMode: boolean;
   activeRole: TeamRole;
   books: BookProject[];
+  /** Cloud-sync tombstones prevent an offline device from resurrecting a deleted portfolio. */
+  deletedBookTombstones: Record<string, string>;
   activeBookId: string;
   activeChapterId: string;
   activeSceneId?: string;
@@ -493,5 +541,6 @@ export interface AppState {
   aiSettings: AIProviderSettings;
   ecosystem: EcosystemSettings;
   editorPrefs: EditorPreferences;
+  writingActivity: Record<string, WritingActivityDay>;
   toastQueue: Array<{ id: string; message: string; tone: 'success' | 'info' | 'warning' | 'error' }>;
 }

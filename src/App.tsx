@@ -21,6 +21,7 @@ import { ManuscriptView } from './components/modules/ManuscriptView';
 import { ArchitectView } from './components/modules/ArchitectView';
 import { CharactersView } from './components/modules/CharactersView';
 import { CodexView } from './components/modules/CodexView';
+import OutsourceView from './components/modules/OutsourceView';
 import { ProofreadView } from './components/modules/ProofreadView';
 import { NarrativeLabView } from './components/modules/NarrativeLabView';
 import { AIStudioView } from './components/modules/AIStudioView';
@@ -30,6 +31,7 @@ import { GalleyView } from './components/modules/GalleyView';
 import { PublishingView } from './components/modules/PublishingView';
 import { AdminView } from './components/modules/AdminView';
 import { SettingsView } from './components/modules/SettingsView';
+import { startAppCloudSync } from './lib/sync/appSync';
 
 const FeatureDisabledNotice: React.FC<{ title: string }> = ({ title }) => (
   <div className="p-8 max-w-lg mx-auto">
@@ -63,6 +65,11 @@ export function App() {
   useEffect(() => {
     initialize();
   }, [initialize]);
+
+  useEffect(() => {
+    if (initializing || !session || demoMode) return;
+    return startAppCloudSync(session.user.id);
+  }, [initializing, session?.user.id, demoMode]);
 
   // Global shortcut: Cmd/Ctrl + . toggles assistive menus away while writing
   useEffect(() => {
@@ -148,6 +155,8 @@ export function App() {
         return <CharactersView />;
       case 'codex':
         return <CodexView />;
+      case 'outsource':
+        return <OutsourceView />;
       case 'proofread':
         return <ProofreadView />;
       case 'narrative-lab':

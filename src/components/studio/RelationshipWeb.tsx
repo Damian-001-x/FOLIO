@@ -16,6 +16,8 @@ import {
   Focus,
   AlertTriangle,
   RefreshCw,
+  Users,
+  ChevronDown,
 } from 'lucide-react';
 import { BookProject, Character } from '../../types';
 import { getCharacterDisplayName } from '../../data/seedData';
@@ -178,12 +180,29 @@ export const RelationshipWeb: React.FC<RelationshipWebProps> = ({
   // AI Suggestions state
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestions, setSuggestions] = useState<SuggestedEdge[]>([]);
+  const [showSuggestPicker, setShowSuggestPicker] = useState(false);
+  const [selectedSuggestCharacterIds, setSelectedSuggestCharacterIds] = useState<string[]>(() => book.characters.map((c) => c.id));
+  const suggestSelectionBookId = useRef(book.id);
+  const castIdsKey = book.characters.map((c) => c.id).join('|');
 
   useEffect(() => {
     setSelectedEdge(null);
     setEditingEdge(null);
   }, [activeChar.id]);
 
+  useEffect(() => {
+    setSelectedSuggestCharacterIds((current) => {
+      const castIds = book.characters.map((c) => c.id);
+      if (suggestSelectionBookId.current !== book.id) {
+        suggestSelectionBookId.current = book.id;
+        return castIds;
+      }
+      const currentSet = new Set(current);
+      return [...current.filter((id) => castIds.includes(id)), ...castIds.filter((id) => !currentSet.has(id))];
+    });
+  }, [book.id, castIdsKey]);
+
+  const selectedSuggestCharacters = book.characters.filter((c) => selectedSuggestCharacterIds.includes(c.id));
   const charById = useMemo(() => new Map(book.characters.map((c) => [c.id, c])), [book.characters]);
   const defaultLayout = useMemo(() => computeCircleLayout(book.characters), [book.characters]);
   const customPositions = positionsByBook[book.id] || {};
@@ -498,22 +517,26 @@ export const RelationshipWeb: React.FC<RelationshipWebProps> = ({
   };
 
   const handleSuggestTies = async () => {
-    if (book.characters.length < 2) {
-      onPushToast('Add at least 2 characters first.', 'warning');
+    if (selectedSuggestCharacters.length < 2) {
+      onPushToast('Select at least 2 characters for tie suggestions.', 'warning');
       return;
     }
     setSuggestLoading(true);
     setSuggestions([]);
     try {
-      const castList = book.characters
+      const selectedIds = new Set(selectedSuggestCharacters.map((c) => c.id));
+      const castList = selectedSuggestCharacters
         .map((c) => `- id: ${c.id} | name: ${c.name} | role: ${c.role} | tagline: ${c.tagline} | bio: ${(c.bio || '').slice(0, 140)}`)
         .join('\n');
-      const existing = allEdges.map((e) => `${e.sourceId}->${e.targetId} (${e.label})`).join(', ') || 'none';
-      const prompt = `Suggest 3 compelling NEW character relationship edges missing from this novel's cast graph.
+      const existing = allEdges
+        .filter((e) => selectedIds.has(e.sourceId) && selectedIds.has(e.targetId))
+        .map((e) => `${e.sourceId}->${e.targetId} (${e.label})`)
+        .join(', ') || 'none';
+      const prompt = `Suggest up to 3 compelling NEW character relationship edges among ONLY the selected characters below. Treat all other characters as out of scope.
 Do NOT repeat existing directed edges (${existing}).
 Return STRICT JSON: {"suggestions":[{"sourceId":"...","targetId":"...","label":"2-3 word dynamic","dynamic":"ally|mentor|romantic|rival|enemy|family|complex","intensity":1-5,"notes":"1 concise sentence explaining dramatic tension"}]}
 
-CAST:
+SELECTED CAST:
 ${castList}`;
 
       const r = await fetch('/api/ai/generate', {
@@ -537,6 +560,8 @@ ${castList}`;
           typeof s.sourceId === 'string' &&
           typeof s.targetId === 'string' &&
           s.sourceId !== s.targetId &&
+          selectedIds.has(s.sourceId) &&
+          selectedIds.has(s.targetId) &&
           charById.has(s.sourceId) &&
           charById.has(s.targetId) &&
           s.label
@@ -771,6 +796,49 @@ ${castList}`;
             <Button size="sm" variant="outline" onClick={handleExportSvg} title="Download SVG diagram">
               <Download className="w-3.5 h-3.5" /> SVG
             </Button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-expanded={showSuggestPicker}
+                aria-label="Choose characters for AI tie suggestions"
+                onClick={() => setShowSuggestPicker((open) => !open)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-line bg-canvas text-ink-secondary hover:text-ink text-[11px] font-medium"
+              >
+                <Users className="w-3.5 h-3.5" />
+                Cast {selectedSuggestCharacters.length}/{book.characters.length}
+                <ChevronDown className={`w-3 h-3 transition-transform ${showSuggestPicker ? 'rotate-180' : ''}`} />
+              </button>
+              {showSuggestPicker && (
+                <div className="absolute right-0 top-full z-30 mt-1 w-72 max-h-72 overflow-y-auto rounded-xl border border-line-strong bg-surface p-3 shadow-sheet">
+                  <div className="mb-2 flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-ink">Characters to include</div>
+                      <p className="mt-0.5 text-[10px] leading-snug text-ink-muted">Suggestions will only connect checked characters.</p>
+                    </div>
+                    <div className="flex shrink-0 gap-1">
+                      <button type="button" onClick={() => setSelectedSuggestCharacterIds(book.characters.map((c) => c.id))} className="text-[10px] text-accent hover:underline">All</button>
+                      <button type="button" onClick={() => setSelectedSuggestCharacterIds([])} className="text-[10px] text-ink-muted hover:text-ink">None</button>
+                    </div>
+                  </div>
+                  <div className="space-y-0.5">
+                    {book.characters.map((character) => (
+                      <label key={character.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-xs text-ink hover:bg-subtle">
+                        <input
+                          type="checkbox"
+                          checked={selectedSuggestCharacterIds.includes(character.id)}
+                          onChange={(event) => setSelectedSuggestCharacterIds((current) => event.target.checked
+                            ? [...current, character.id]
+                            : current.filter((id) => id !== character.id))}
+                          className="rounded accent-[var(--accent)]"
+                        />
+                        <span className="min-w-0 flex-1 truncate">{getCharacterDisplayName(character.name)}</span>
+                        <span className="text-[10px] text-ink-muted capitalize">{character.role}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
             <Button size="sm" variant="primary" onClick={handleSuggestTies} disabled={suggestLoading}>
               {suggestLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
               Suggest Ties

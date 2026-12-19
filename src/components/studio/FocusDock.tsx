@@ -13,7 +13,6 @@ export const FocusDock: React.FC = () => {
   const setOpen = useStudioToolsStore((s) => s.setFocusDockOpen);
   const book = useActiveBook();
   const editorPrefs = useAppStore((s) => s.editorPrefs);
-  const updateEditorPrefs = useAppStore((s) => s.updateEditorPrefs);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [minutes, setMinutes] = useState(25);
@@ -48,12 +47,9 @@ export const FocusDock: React.FC = () => {
           setRunning(false);
           ambientEngine.playChime();
           const gained = Math.max(0, totalBookWords - startWordsRef.current);
-          if (gained > 0) {
-            updateEditorPrefs({ wordsWrittenToday: editorPrefs.wordsWrittenToday + gained });
-          }
           pushToast(
             gained > 0
-              ? `Sprint complete! +${gained.toLocaleString()} words logged to your daily goal.`
+              ? `Sprint complete! FOLIO tracked ${gained.toLocaleString()} net new words from your edits.`
               : 'Sprint complete! Great focus session.',
             'success'
           );
@@ -63,7 +59,7 @@ export const FocusDock: React.FC = () => {
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [running, totalBookWords, editorPrefs.wordsWrittenToday, updateEditorPrefs, pushToast]);
+  }, [running, totalBookWords, pushToast]);
 
   const handleToggleRun = () => {
     if (!running && secondsLeft === minutes * 60) {

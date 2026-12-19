@@ -163,6 +163,47 @@ export const AdminView: React.FC = () => {
     );
   }
 
+  const handleMaintenanceModeChange = async (maintenanceMode: boolean) => {
+    const previousMaintenanceMode = draft.maintenance_mode;
+    setDraft((current) => ({ ...current, maintenance_mode: maintenanceMode }));
+    setSavingSettings(true);
+    try {
+      const result = await adminApi.updateSettings({
+        maintenance_mode: maintenanceMode,
+        maintenance_message: draft.maintenance_message,
+      });
+      if (!result.settings || result.settings.maintenance_mode !== maintenanceMode) {
+        throw new Error('The server did not confirm the maintenance mode change.');
+      }
+
+      const persisted: SystemSettings = {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        ...result.settings,
+        feature_flags: {
+          ...DEFAULT_SYSTEM_SETTINGS.feature_flags,
+          ...(result.settings.feature_flags || {}),
+        },
+      };
+      setSystemConfigLocal(persisted);
+      setDraft((current) => ({
+        ...current,
+        maintenance_mode: persisted.maintenance_mode,
+        maintenance_message: persisted.maintenance_message,
+      }));
+      pushToast(
+        maintenanceMode
+          ? 'Maintenance mode is active and will remain on until an administrator turns it off.'
+          : 'Maintenance mode has been turned off.',
+        'success',
+      );
+    } catch (e) {
+      setDraft((current) => ({ ...current, maintenance_mode: previousMaintenanceMode }));
+      pushToast(e instanceof Error ? e.message : 'Could not save maintenance mode.', 'error');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   const handleSaveSettings = async () => {
     setSavingSettings(true);
     try {
@@ -176,6 +217,7 @@ export const AdminView: React.FC = () => {
         announcement_text: draft.announcement_text,
         announcement_tone: draft.announcement_tone,
         default_signup_role: draft.default_signup_role,
+        workspace_save_default: draft.workspace_save_default,
         default_ai_provider: draft.default_ai_provider,
         enabled_ai_providers: draft.enabled_ai_providers,
         enabled_image_models: draft.enabled_image_models,
@@ -667,6 +709,21 @@ export const AdminView: React.FC = () => {
                 <option value="reader">Reader</option>
               </select>
             </div>
+            <div>
+              <label className="block text-xs font-medium text-ink-secondary mb-1">Default cloud workspace save timing</label>
+              <select
+                value={draft.workspace_save_default}
+                onChange={(e) => setDraft({ ...draft, workspace_save_default: e.target.value as SystemSettings['workspace_save_default'] })}
+                className="w-full px-3 py-2 rounded-xl bg-canvas border border-line text-sm text-ink"
+              >
+                <option value="immediate">Automatically after a short pause</option>
+                <option value="1m">Every 1 minute</option>
+                <option value="5m">Every 5 minutes</option>
+                <option value="15m">Every 15 minutes</option>
+                <option value="manual">Manual save only</option>
+              </select>
+              <p className="text-[10px] text-ink-muted mt-1">Users may override this default in their workspace settings.</p>
+            </div>
             <label className="flex items-start justify-between gap-4 p-3 rounded-xl bg-subtle/60 border border-line cursor-pointer">
               <div>
                 <div className="text-xs font-semibold text-ink">Allow Public Registration</div>
@@ -701,13 +758,14 @@ export const AdminView: React.FC = () => {
             <label className="flex items-start justify-between gap-4 p-3 rounded-xl bg-danger-soft/50 border border-danger/25 cursor-pointer">
               <div>
                 <div className="text-xs font-semibold text-ink">Maintenance Mode</div>
-                <div className="text-[11px] text-ink-muted">Locks out non-admin users and hides Demo Preview. Admins stay signed in.</div>
+                <div className="text-[11px] text-ink-muted">Saves immediately, locks out non-admin users, and stays on until an admin turns it off. Admins stay signed in.</div>
               </div>
               <input
                 type="checkbox"
                 checked={draft.maintenance_mode}
-                onChange={(e) => setDraft({ ...draft, maintenance_mode: e.target.checked })}
-                className="w-4 h-4 accent-accent mt-0.5"
+                onChange={(e) => void handleMaintenanceModeChange(e.target.checked)}
+                disabled={savingSettings}
+                className="w-4 h-4 accent-accent mt-0.5 disabled:opacity-50"
               />
             </label>
             <div>

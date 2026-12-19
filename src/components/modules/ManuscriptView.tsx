@@ -763,7 +763,7 @@ export const ManuscriptView: React.FC = () => {
                       holdingLabel="Resetting…"
                       doneLabel="Reset"
                       onConfirm={resetSessionGoal}
-                      title="Press and hold to reset today's session counter"
+                      title="Press and hold to reset the session baseline; daily analytics are retained"
                       className="shrink-0"
                     />
                   </div>

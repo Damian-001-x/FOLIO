@@ -23,13 +23,147 @@ export const CodexView: React.FC = () => {
   const createCodexEntry = useAppStore((s) => s.createCodexEntry);
   const updateCodexEntry = useAppStore((s) => s.updateCodexEntry);
   const deleteCodexEntry = useAppStore((s) => s.deleteCodexEntry);
+  const aiSettings = useAppStore((s) => s.aiSettings);
 
   const [filterCat, setFilterCat] = useState<'all' | CodexCategory>('all');
   const [search, setSearch] = useState('');
   const [newName, setNewName] = useState('');
   const [newCat, setNewCat] = useState<CodexCategory>('location');
   const [newTag, setNewTag] = useState('');
+  const [aiDirection, setAiDirection] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
   const pushToast = useAppStore((s) => s.pushToast);
+
+  const generateCodexDraft = async (request: string) => {
+    const systemPrompt = [
+      'You are FOLIO’s expert fiction worldbuilding partner. Create vivid, internally consistent, usable canon for the author’s book.',
+      'Return only a valid JSON object with these keys: name, summary, details, tags, pronunciation, era, researchNotes.',
+      'Use a string for name, summary, details, pronunciation, era, researchNotes; use an array of short strings for tags.',
+      'Do not wrap the JSON in markdown. Keep details practical and specific. Clearly label real-world facts that need verification; never fabricate citations or source URLs.',
+    ].join(' ');
+    const loreContext = book.codex
+      .slice(0, 35)
+      .map((item) => `- ${item.name} (${item.category}): ${item.summary}`)
+      .join('\n');
+    const prompt = [
+      `BOOK: ${book.title}`,
+      `GENRE: ${book.genre}`,
+      `PREMISE: ${book.metadata.logline || book.metadata.backCoverBlurb || 'Not provided'}`,
+      `KEY CHARACTERS: ${book.characters.slice(0, 12).map((character) => character.name).join(', ') || 'None yet'}`,
+      `EXISTING CANON (avoid contradictions; build on it):\n${loreContext || 'No codex entries yet.'}`,
+      request,
+    ].join('\n\n');
+
+    const model = aiSettings.geminiModel || 'gemini-3.5-flash-lite';
+    let text = '';
+    let serverError = '';
+    try {
+      const response = await fetch('/api/ai/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'gemini', model, systemPrompt, prompt, autoRotate: true, jsonMode: true }),
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.text) text = String(data.text);
+      else if (data?.error) serverError = String(data.error);
+    } catch {
+      // A local BYOK key can still call Gemini when the server endpoint is unavailable.
+    }
+
+    if (!text && aiSettings.geminiKey.trim()) {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(aiSettings.geminiKey.trim())}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: aiSettings.temperature },
+          }),
+        }
+      );
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error?.message || `Gemini request failed (HTTP ${response.status}).`);
+      text = data?.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join('') || '';
+    }
+
+    if (!text) {
+      throw new Error(serverError || 'Gemini is not configured. Add a Gemini key in Settings → AI Hub, or configure GEMINI_API_KEY on the server.');
+    }
+
+    const jsonText = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    const jsonStart = jsonText.indexOf('{');
+    const jsonEnd = jsonText.lastIndexOf('}');
+    if (jsonStart < 0 || jsonEnd <= jsonStart) throw new Error('Gemini returned an unreadable draft. Please try again.');
+    const draft = JSON.parse(jsonText.slice(jsonStart, jsonEnd + 1));
+    return {
+      name: typeof draft.name === 'string' ? draft.name.trim() : '',
+      summary: typeof draft.summary === 'string' ? draft.summary.trim() : '',
+      details: typeof draft.details === 'string' ? draft.details.trim() : '',
+      tags: Array.isArray(draft.tags) ? draft.tags.filter((tag: unknown): tag is string => typeof tag === 'string').slice(0, 12) : [],
+      pronunciation: typeof draft.pronunciation === 'string' ? draft.pronunciation.trim() : '',
+      era: typeof draft.era === 'string' ? draft.era.trim() : '',
+      researchNotes: typeof draft.researchNotes === 'string' ? draft.researchNotes.trim() : '',
+    };
+  };
+
+  const createWithGemini = async () => {
+    if (!newName.trim()) {
+      pushToast('Enter a name or worldbuilding idea for Gemini first.', 'warning');
+      return;
+    }
+    setAiLoading(true);
+    try {
+      const draft = await generateCodexDraft(
+        `Create one ${newCat} codex entry based on this idea: “${newName.trim()}”. ${aiDirection.trim() ? `Author direction and constraints: ${aiDirection.trim()}` : ''}`
+      );
+      createCodexEntry({
+        name: draft.name || newName.trim(),
+        category: newCat,
+        summary: draft.summary,
+        details: draft.details,
+        tags: draft.tags,
+        relatedIds: [],
+        pronunciation: draft.pronunciation || undefined,
+        era: draft.era || undefined,
+        color: CAT_META[newCat].color,
+        spellcheckSafe: true,
+        researchNotes: draft.researchNotes || undefined,
+      });
+      setNewName('');
+      setAiDirection('');
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : 'Gemini could not draft this codex entry.', 'error');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const enhanceWithGemini = async () => {
+    if (!entry) return;
+    setAiLoading(true);
+    try {
+      const draft = await generateCodexDraft(
+        `Improve and complete this existing ${entry.category} entry without changing its core canon. Preserve correct details and expand only where useful. ${aiDirection.trim() ? `Author direction: ${aiDirection.trim()}` : ''}\n\nCURRENT ENTRY JSON:\n${JSON.stringify({ name: entry.name, summary: entry.summary, details: entry.details, tags: entry.tags, pronunciation: entry.pronunciation, era: entry.era, researchNotes: entry.researchNotes })}`
+      );
+      updateCodexEntry(entry.id, {
+        name: draft.name || entry.name,
+        summary: draft.summary || entry.summary,
+        details: draft.details || entry.details,
+        tags: draft.tags.length ? draft.tags : entry.tags,
+        pronunciation: draft.pronunciation || entry.pronunciation,
+        era: draft.era || entry.era,
+        researchNotes: draft.researchNotes || entry.researchNotes,
+      });
+      pushToast(`Gemini updated “${entry.name}”. Review the draft for canon accuracy.`, 'success');
+      setAiDirection('');
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : 'Gemini could not improve this codex entry.', 'error');
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   const visible = book.codex.filter((e) => {
     if (filterCat !== 'all' && e.category !== filterCat) return false;
@@ -85,10 +219,22 @@ export const CodexView: React.FC = () => {
                 });
                 setNewName('');
               }}
+              title="Add a blank codex entry"
             >
               <Plus className="w-3.5 h-3.5" />
             </Button>
           </div>
+          <textarea
+            rows={2}
+            value={aiDirection}
+            onChange={(e) => setAiDirection(e.target.value)}
+            placeholder="Optional Gemini direction: mood, rules, culture, constraints…"
+            className="w-full resize-y px-2.5 py-1.5 rounded-lg bg-canvas border border-line text-[11px] text-ink placeholder:text-ink-muted"
+          />
+          <Button size="sm" variant="secondary" onClick={() => void createWithGemini()} disabled={aiLoading || !newName.trim()} className="w-full justify-center">
+            <Sparkles className={`w-3.5 h-3.5 ${aiLoading ? 'animate-pulse' : ''}`} />
+            {aiLoading ? 'Gemini is drafting…' : 'Draft full entry with Gemini'}
+          </Button>
           <div className="flex flex-wrap gap-1 pt-1">
             <button
               onClick={() => setFilterCat('all')}
@@ -155,9 +301,15 @@ export const CodexView: React.FC = () => {
                 className="w-full font-display text-4xl font-semibold text-ink bg-transparent outline-none"
               />
             </div>
-            <Button variant="danger" size="sm" onClick={() => deleteCodexEntry(entry.id)}>
-              <Trash2 className="w-3.5 h-3.5" />
-            </Button>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button variant="secondary" size="sm" onClick={() => void enhanceWithGemini()} disabled={aiLoading} title="Ask Gemini to expand and refine this entry">
+                <Sparkles className={`w-3.5 h-3.5 ${aiLoading ? 'animate-pulse' : ''}`} />
+                {aiLoading ? 'Working…' : 'Gemini assist'}
+              </Button>
+              <Button variant="danger" size="sm" onClick={() => deleteCodexEntry(entry.id)} title="Delete codex entry">
+                <Trash2 className="w-3.5 h-3.5" />
+              </Button>
+            </div>
           </div>
 
           <Panel className="p-6 space-y-5">

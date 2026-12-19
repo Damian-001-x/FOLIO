@@ -41,6 +41,7 @@ export interface SystemSettings {
   announcement_text: string;
   announcement_tone: 'info' | 'warning' | 'success';
   default_signup_role: Exclude<UserSystemRole, 'admin'>;
+  workspace_save_default: 'immediate' | '1m' | '5m' | '15m' | 'manual';
   default_ai_provider: string;
   enabled_ai_providers: string[];
   enabled_image_models: string[];
@@ -71,6 +72,7 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   announcement_text: '',
   announcement_tone: 'info',
   default_signup_role: 'author',
+  workspace_save_default: 'immediate',
   default_ai_provider: 'openai',
   enabled_ai_providers: ['openai', 'anthropic', 'gemini', 'ollama', 'offline_smart'],
   enabled_image_models: [

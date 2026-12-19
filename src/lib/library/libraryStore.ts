@@ -11,6 +11,8 @@ export interface LibraryBook {
   storage: LibraryStorage;
   progress: number;
   isFinished: boolean;
+  /** Global books are internet-referenced: plot point outsourcing for them is grounded in live web sources. */
+  isGlobal: boolean;
   note: string;
   createdAt: string;
   updatedAt: string;
@@ -20,6 +22,24 @@ export interface LibraryBook {
 const DB_NAME = 'folio_reader_library_v1';
 const STORE_NAME = 'books';
 const BUCKET = 'folio-library';
+const STORAGE_PREFERENCE_KEY = 'folio_library_storage_preference_v1';
+
+/** The remembered destination for newly added source books. Existing books never move when this changes. */
+export function getPreferredLibraryStorage(): LibraryStorage {
+  try {
+    return localStorage.getItem(STORAGE_PREFERENCE_KEY) === 'cloud' ? 'cloud' : 'device';
+  } catch {
+    return 'device';
+  }
+}
+
+export function setPreferredLibraryStorage(storage: LibraryStorage): void {
+  try {
+    localStorage.setItem(STORAGE_PREFERENCE_KEY, storage);
+  } catch {
+    // Keep the current in-memory choice even when browser storage is unavailable.
+  }
+}
 
 type LocalRecord = LibraryBook & { blob: Blob };
 
@@ -59,6 +79,7 @@ function rowToBook(row: any): LibraryBook {
     storage: 'cloud',
     progress: Number(row.progress || 0),
     isFinished: Boolean(row.is_finished),
+    isGlobal: Boolean(row.is_global),
     note: row.note || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -117,6 +138,7 @@ export async function saveCloudBook(book: LibraryBook, blob: Blob, ownerId: stri
     storage_path: storagePath,
     progress: book.progress,
     is_finished: book.isFinished,
+    is_global: book.isGlobal ?? false,
     note: book.note,
   });
   if (rowError) {
@@ -131,6 +153,7 @@ export async function updateCloudBook(book: LibraryBook): Promise<void> {
     author: book.author,
     progress: book.progress,
     is_finished: book.isFinished,
+    is_global: book.isGlobal ?? false,
     note: book.note,
     updated_at: new Date().toISOString(),
   }).eq('id', book.id);

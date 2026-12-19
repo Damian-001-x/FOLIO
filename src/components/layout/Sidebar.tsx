@@ -9,6 +9,7 @@ import {
   Users,
   BookOpen,
   BookOpenCheck,
+  Globe,
   SpellCheck,
   Compass,
   Sparkles,
@@ -51,6 +52,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'characters', label: 'Characters & Visuals', icon: Users, badgeKey: 'characters' },
       { id: 'codex', label: 'World Codex', icon: BookOpen, badgeKey: 'codex' },
+      { id: 'outsource', label: 'Outsource Plot Points', icon: Globe, badgeKey: 'outsourced' },
     ],
   },
   {
@@ -119,6 +121,10 @@ export const Sidebar: React.FC = () => {
     if (key === 'chapters') return activeBook.chapters.length;
     if (key === 'characters') return activeBook.characters.length;
     if (key === 'codex') return activeBook.codex.length;
+    if (key === 'outsourced') {
+      const pending = (activeBook.outsourcedItems || []).filter((it) => it.status === 'pending').length;
+      return pending > 0 ? pending : null;
+    }
     if (key === 'openComments') return openComments > 0 ? openComments : null;
     if (key === 'tasks') return activeBook.pipelineTasks.length;
     return null;

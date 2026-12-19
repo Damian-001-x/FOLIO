@@ -23,12 +23,22 @@ import { useAppStore, useActiveBook } from '../../store/useAppStore';
 import { useStudioToolsStore } from '../../store/useStudioToolsStore';
 import { STUDIO_ASSETS } from '../../data/embeddedAssets';
 import { BookJacketPreview } from '../studio/BookJacketPreview';
-import { countWords, getCharacterDisplayName, STAGE_COLOR_MAP, STAGE_LABEL_MAP } from '../../data/seedData';
+import { countWords, getCharacterDisplayName, SEED_BOOK_ID, STAGE_COLOR_MAP, STAGE_LABEL_MAP } from '../../data/seedData';
 import { runProofreadAudit } from '../../lib/nlp/proofreadEngine';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
 
+function localDayKey(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export const DashboardView: React.FC = () => {
   const book = useActiveBook();
+  const books = useAppStore((s) => s.books);
+  const activeChapterId = useAppStore((s) => s.activeChapterId);
+  const writingActivity = useAppStore((s) => s.writingActivity);
   const setActiveNav = useAppStore((s) => s.setActiveNav);
   const selectChapter = useAppStore((s) => s.selectChapter);
   const selectCharacter = useAppStore((s) => s.selectCharacter);
@@ -36,19 +46,41 @@ export const DashboardView: React.FC = () => {
   const ignoredIds = useAppStore((s) => s.ignoredProofIssueIds);
   const openCompanion = useStudioToolsStore((s) => s.openCompanion);
 
-  const totalWords = useMemo(() => book.chapters.reduce((acc, c) => acc + countWords(c.content), 0), [book.chapters]);
+  const isStarterSample = book.id === SEED_BOOK_ID;
+  const totalWords = useMemo(() => isStarterSample ? 0 : book.chapters.reduce((acc, c) => acc + countWords(c.content), 0), [book.chapters, isStarterSample]);
   const wordPct = Math.min(100, Math.round((totalWords / Math.max(1, book.targetTotalWords)) * 100));
-  const dailyPct = Math.min(100, Math.round((editorPrefs.wordsWrittenToday / Math.max(1, editorPrefs.dailyWordGoal)) * 100));
-  const openComments = book.comments.filter((c) => c.status === 'open').length;
-  const pendingSuggestions = book.suggestions.filter((s) => s.status === 'pending').length;
-  const doneChecklist = book.metadata.checklist.filter((i) => i.done).length;
-  const checklistPct = Math.round((doneChecklist / Math.max(1, book.metadata.checklist.length)) * 100);
+  const personalBooks = useMemo(() => books.filter((project) => project.id !== SEED_BOOK_ID), [books]);
+  const todayActivity = writingActivity[localDayKey()] || { wordsAdded: 0, wordsRemoved: 0, edits: 0 };
+  const dailyWordsAdded = todayActivity.wordsAdded;
+  const dailyPct = Math.min(100, Math.round((dailyWordsAdded / Math.max(1, editorPrefs.dailyWordGoal)) * 100));
+  const weeklyActivity = useMemo(() => {
+    const today = new Date();
+    return Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (6 - index), 12);
+      const key = localDayKey(date);
+      const entry = writingActivity[key];
+      return {
+        date: date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+        words: entry?.wordsAdded || 0,
+        removed: entry?.wordsRemoved || 0,
+        goal: editorPrefs.dailyWordGoal,
+        edits: entry?.edits || 0,
+      };
+    });
+  }, [writingActivity, editorPrefs.dailyWordGoal]);
+  const weeklyWordsAdded = weeklyActivity.reduce((total, day) => total + day.words, 0);
+  const workspaceWords = useMemo(() => personalBooks.reduce((total, project) => total + project.chapters.reduce((sum, chapter) => sum + countWords(chapter.content), 0), 0), [personalBooks]);
+  const openComments = isStarterSample ? 0 : book.comments.filter((c) => c.status === 'open').length;
+  const pendingSuggestions = isStarterSample ? 0 : book.suggestions.filter((s) => s.status === 'pending').length;
+  const doneChecklist = isStarterSample ? 0 : book.metadata.checklist.filter((i) => i.done).length;
+  const checklistTotal = isStarterSample ? 0 : book.metadata.checklist.length;
+  const checklistPct = checklistTotal ? Math.round((doneChecklist / checklistTotal) * 100) : 0;
   const proofIssues = useMemo(
-    () => runProofreadAudit(book.chapters, book.codex, 'US', ignoredIds),
-    [book.chapters, book.codex, ignoredIds]
+    () => isStarterSample ? [] : runProofreadAudit(book.chapters, book.codex, 'US', ignoredIds),
+    [book.chapters, book.codex, ignoredIds, isStarterSample]
   );
 
-  const activeChapter = book.chapters[0];
+  const activeChapter = isStarterSample ? undefined : book.chapters.find((chapter) => chapter.id === activeChapterId) || book.chapters[0];
   const readingMins = Math.max(1, Math.round(totalWords / 238));
 
   return (
@@ -62,6 +94,7 @@ export const DashboardView: React.FC = () => {
                 <Badge variant="accent">{book.metadata.seriesName || 'Standalone Edition'}</Badge>
                 <Badge variant="brass">{book.genre}</Badge>
                 <Badge variant="outline">Target Pub: {book.metadata.pubDate}</Badge>
+                {book.id === SEED_BOOK_ID && <Badge variant="brass">Starter sample project</Badge>}
               </div>
               <h2 className="font-display text-4xl lg:text-5xl font-semibold tracking-tight text-ink leading-[1.05]">
                 {book.title}
@@ -79,11 +112,15 @@ export const DashboardView: React.FC = () => {
                 variant="primary"
                 size="lg"
                 onClick={() => {
-                  if (activeChapter) selectChapter(activeChapter.id);
-                  setActiveNav('manuscript');
+                  if (isStarterSample) setActiveNav('portfolio');
+                  else {
+                    if (activeChapter) selectChapter(activeChapter.id);
+                    setActiveNav('manuscript');
+                  }
                 }}
               >
-                <Feather className="w-4 h-4" /> Continue Writing
+                {isStarterSample ? <BookOpen className="w-4 h-4" /> : <Feather className="w-4 h-4" />}
+                {isStarterSample ? 'Create Your First Book' : 'Continue Writing'}
               </Button>
               <Button variant="outline" size="lg" onClick={() => setActiveNav('portfolio')}>
                 <BookOpen className="w-4 h-4" /> Edit Portfolio
@@ -107,21 +144,27 @@ export const DashboardView: React.FC = () => {
         </div>
       </div>
 
+      {/* Live analytics source-of-truth summary */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-1">
+        <div><SectionEyebrow>Live analytics · this workspace</SectionEyebrow><p className="text-[11px] text-ink-muted mt-1">{book.id === SEED_BOOK_ID ? 'Starter sample content is provided for preview. Writing activity below only counts real edits made now; create or import your own project for personal totals.' : 'Project totals come from saved manuscripts. Writing activity is captured from real editor changes; imported text is excluded.'}</p></div>
+        <div className="flex items-center gap-2 shrink-0"><Badge variant="outline">{personalBooks.length} {personalBooks.length === 1 ? 'project' : 'projects'}</Badge><Badge variant="accent">{workspaceWords.toLocaleString()} words across workspace</Badge></div>
+      </div>
+
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <Panel className="tactile-card animate-card-reveal p-5">
           <SectionEyebrow>Manuscript Draft</SectionEyebrow>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <div className="font-display text-3xl font-semibold text-ink tabular-nums">
-              {totalWords.toLocaleString()}
+              {isStarterSample ? '—' : totalWords.toLocaleString()}
             </div>
-            <span className="text-xs font-medium text-accent tabular-nums">{wordPct}%</span>
+            <span className="text-xs font-medium text-accent tabular-nums">{isStarterSample ? '—' : `${wordPct}%`}</span>
           </div>
           <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
-            <div className="h-full bg-accent rounded-full transition-all" style={{ width: `${Math.max(4, wordPct)}%` }} />
+            <div className="h-full bg-accent rounded-full transition-all" style={{ width: isStarterSample ? '0%' : `${Math.max(4, wordPct)}%` }} />
           </div>
           <div className="text-[11px] text-ink-muted mt-2 flex items-center gap-1">
-            <Clock className="w-3 h-3" /> {book.chapters.length} chapters · ~{readingMins} min read
+            <Clock className="w-3 h-3" /> {isStarterSample ? 'No personal manuscript yet · create or import a book' : `${book.chapters.length} chapters · ~${readingMins} min read`}
           </div>
         </Panel>
 
@@ -129,15 +172,16 @@ export const DashboardView: React.FC = () => {
           <SectionEyebrow>Daily Writing Goal</SectionEyebrow>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <div className="font-display text-3xl font-semibold text-ink tabular-nums">
-              {editorPrefs.wordsWrittenToday.toLocaleString()}
+              {dailyWordsAdded.toLocaleString()}
             </div>
             <span className="text-xs font-medium text-sage tabular-nums">{dailyPct}%</span>
           </div>
           <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
             <div className="h-full bg-sage rounded-full transition-all" style={{ width: `${Math.max(4, dailyPct)}%` }} />
           </div>
-          <div className="text-[11px] text-ink-muted mt-2">
-            Goal: {editorPrefs.dailyWordGoal.toLocaleString()} words / session
+          <div className="text-[11px] text-ink-muted mt-2 flex items-center justify-between gap-2">
+            <span>Goal: {editorPrefs.dailyWordGoal.toLocaleString()} words / day</span>
+            <span className="tabular-nums">{todayActivity.edits} edits · −{todayActivity.wordsRemoved.toLocaleString()}</span>
           </div>
         </Panel>
 
@@ -146,12 +190,12 @@ export const DashboardView: React.FC = () => {
             <SectionEyebrow>Editorial Queue</SectionEyebrow>
             <div className="mt-2 flex items-baseline justify-between">
               <div className="font-display text-3xl font-semibold text-ink tabular-nums">
-                {openComments + pendingSuggestions}
+                {isStarterSample ? '—' : openComments + pendingSuggestions}
               </div>
               <MessageSquareText className="w-4 h-4 text-brass" />
             </div>
             <div className="text-[11px] text-ink-muted mt-3">
-              {openComments} open comments · {pendingSuggestions} tracked edits
+              {isStarterSample ? 'No personal review threads yet' : `${openComments} open comments · ${pendingSuggestions} tracked edits`}
             </div>
             <div className="text-[11px] text-accent font-medium mt-1 flex items-center gap-1">
               {proofIssues.length} style/proof alerts <ArrowUpRight className="w-3 h-3" />
@@ -163,14 +207,14 @@ export const DashboardView: React.FC = () => {
           <button className="w-full text-left" onClick={() => setActiveNav('publishing')}>
             <SectionEyebrow>Launch Readiness</SectionEyebrow>
             <div className="mt-2 flex items-baseline justify-between">
-              <div className="font-display text-3xl font-semibold text-ink tabular-nums">{checklistPct}%</div>
+              <div className="font-display text-3xl font-semibold text-ink tabular-nums">{isStarterSample ? '—' : `${checklistPct}%`}</div>
               <CheckCircle2 className="w-4 h-4 text-sage" />
             </div>
             <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
               <div className="h-full bg-brass rounded-full transition-all" style={{ width: `${checklistPct}%` }} />
             </div>
             <div className="text-[11px] text-ink-muted mt-2">
-              {doneChecklist} of {book.metadata.checklist.length} publishing gates cleared
+              {isStarterSample ? 'No personal publishing checklist yet' : `${doneChecklist} of ${checklistTotal} publishing gates cleared`}
             </div>
           </button>
         </Panel>
@@ -182,14 +226,15 @@ export const DashboardView: React.FC = () => {
         <Panel className="xl:col-span-7 p-6">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <SectionEyebrow>Session Velocity</SectionEyebrow>
-              <h3 className="font-display text-2xl font-semibold text-ink">Words Drafted (Last 7 Days)</h3>
+              <SectionEyebrow>Live Workspace Activity</SectionEyebrow>
+              <h3 className="font-display text-2xl font-semibold text-ink">Words Added (Last 7 Days)</h3>
+              <p className="text-[11px] text-ink-muted mt-1">Tracked from actual chapter and scene edits · imports excluded</p>
             </div>
-            <Badge variant="sage">Avg {Math.round(book.velocity.reduce((a, v) => a + v.words, 0) / Math.max(1, book.velocity.length)).toLocaleString()} / day</Badge>
+            <Badge variant="sage">Avg {Math.round(weeklyWordsAdded / 7).toLocaleString()} / day</Badge>
           </div>
           <div className="h-56 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={book.velocity} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+              <AreaChart data={weeklyActivity} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
                 <defs>
                   <linearGradient id="velocityGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="var(--accent)" stopOpacity={0.32} />
@@ -213,6 +258,10 @@ export const DashboardView: React.FC = () => {
               </AreaChart>
             </ResponsiveContainer>
           </div>
+          <div className="mt-2 text-[10px] text-ink-muted flex items-center justify-between gap-2">
+            <span>{weeklyWordsAdded ? `${weeklyWordsAdded.toLocaleString()} words added this week` : 'No editor changes recorded in the last 7 days yet.'}</span>
+            <span>{weeklyActivity.reduce((sum, day) => sum + day.edits, 0)} saved edits</span>
+          </div>
         </Panel>
 
         {/* Character Cast Strip */}
@@ -228,7 +277,7 @@ export const DashboardView: React.FC = () => {
               </Button>
             </div>
             <div className="grid grid-cols-5 gap-2.5">
-              {book.characters.slice(0, 5).map((char) => (
+              {!isStarterSample && book.characters.slice(0, 5).map((char) => (
                 <button
                   key={char.id}
                   onClick={() => {
@@ -256,6 +305,7 @@ export const DashboardView: React.FC = () => {
                   <div className="text-[9.5px] text-ink-muted capitalize truncate">{char.role}</div>
                 </button>
               ))}
+              {isStarterSample && <div className="col-span-5 min-h-[100px] rounded-xl border border-dashed border-line flex items-center justify-center text-center px-4 text-[11px] text-ink-muted">Personal cast analytics appear when you create or import your own project.</div>}
             </div>
           </div>
 
@@ -279,7 +329,7 @@ export const DashboardView: React.FC = () => {
               <div className="min-w-0">
                 <div className="text-[11px] font-semibold text-ink">Beats</div>
                 <div className="text-[10px] text-ink-muted truncate">
-                  {book.storyBeats.filter((b) => b.completed).length}/{book.storyBeats.length} done
+                  {isStarterSample ? '—' : `${book.storyBeats.filter((b) => b.completed).length}/${book.storyBeats.length} done`}
                 </div>
               </div>
             </button>
@@ -298,7 +348,7 @@ export const DashboardView: React.FC = () => {
             <Button variant="outline" size="sm" onClick={() => setActiveNav('manuscript')}>Open Studio</Button>
           </div>
           <div className="divide-y divide-line">
-            {book.chapters.map((ch) => {
+            {!isStarterSample && book.chapters.map((ch) => {
               const wc = countWords(ch.content);
               const pct = Math.min(100, Math.round((wc / Math.max(1, ch.targetWords)) * 100));
               const pov = book.characters.find((c) => c.id === ch.povCharacterId);
@@ -339,6 +389,7 @@ export const DashboardView: React.FC = () => {
                 </button>
               );
             })}
+            {isStarterSample && <p className="py-10 text-center text-xs text-ink-muted">Create or import a project to see live chapter progress here. Starter chapters are excluded.</p>}
           </div>
         </Panel>
 
@@ -353,7 +404,7 @@ export const DashboardView: React.FC = () => {
             </Button>
           </div>
           <div className="space-y-3">
-            {book.comments.slice(0, 4).map((cm) => {
+            {!isStarterSample && book.comments.slice(0, 4).map((cm) => {
               const author = book.team.find((t) => t.id === cm.authorId);
               const ch = book.chapters.find((c) => c.id === cm.chapterId);
               return (
@@ -377,6 +428,7 @@ export const DashboardView: React.FC = () => {
                 </div>
               );
             })}
+            {isStarterSample && <p className="py-8 text-center text-xs text-ink-muted">No personal review threads yet. Comments from the bundled sample are excluded.</p>}
           </div>
         </Panel>
       </div>

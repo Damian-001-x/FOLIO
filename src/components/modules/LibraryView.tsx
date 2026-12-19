@@ -2,18 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDownAZ, ArrowLeft, Bookmark, BookOpen, BookOpenCheck, Check, ChevronDown,
-  Cloud, Download, FileText, HardDrive, Headphones, Library, Loader2, LockKeyhole,
+  Cloud, Download, FileText, Globe, HardDrive, Headphones, Library, Loader2, LockKeyhole,
   Minus, MoreHorizontal, PanelRightClose, Plus, Search, Settings2, ShieldCheck,
   SlidersHorizontal, Sparkles, Upload, X, Trash2, Clock3,
 } from 'lucide-react';
 import { parseManuscriptFile } from '../../lib/import/importers';
+import { parsePdfFile, readPdfMetadata } from '../../lib/import/pdf';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useAppStore } from '../../store/useAppStore';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
 import {
   deleteCloudBook, deleteDeviceBook, formatFileSize, getCloudBookBlob, getDeviceBookBlob,
   LibraryBook, LibraryStorage, listCloudBooks, listDeviceBooks, saveCloudBook, saveDeviceBook,
-  updateCloudBook,
+  updateCloudBook, getPreferredLibraryStorage, setPreferredLibraryStorage,
 } from '../../lib/library/libraryStore';
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -51,7 +52,7 @@ export const LibraryView: React.FC = () => {
   const fileInput = useRef<HTMLInputElement>(null);
   const readerScrollRef = useRef<HTMLDivElement>(null);
   const saveProgressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [storage, setStorage] = useState<LibraryStorage>('device');
+  const [storage, setStorage] = useState<LibraryStorage>(() => getPreferredLibraryStorage());
   const [books, setBooks] = useState<LibraryBook[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -67,6 +68,11 @@ export const LibraryView: React.FC = () => {
   const [noteDraft, setNoteDraft] = useState('');
   const [menuBookId, setMenuBookId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+
+  const chooseStorage = (mode: LibraryStorage) => {
+    setStorage(mode);
+    setPreferredLibraryStorage(mode);
+  };
 
   const reload = useCallback(async (mode = storage) => {
     if (mode === 'cloud' && !session?.user?.id) {
@@ -126,22 +132,26 @@ export const LibraryView: React.FC = () => {
     setUploading(true);
     try {
       let parsed: ReaderDocument | null = null;
+      let pdfMeta: { title: string; author: string } | null = null;
       if (ext !== 'pdf') {
         const result = await parseManuscriptFile(file);
         parsed = { title: result.title, author: result.author, chapters: result.chapters.map((chapter) => ({ title: chapter.title, content: chapter.content })) };
+      } else {
+        pdfMeta = await readPdfMetadata(file).catch(() => null);
       }
       const base = file.name.replace(/\.(pdf|epub|docx|md|markdown|txt|html?)$/i, '').replace(/[_-]+/g, ' ').trim();
       const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `library-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const book: LibraryBook = {
         id,
-        title: parsed?.title && !/^untitled|^imported draft$/i.test(parsed.title) ? parsed.title : (base || 'Untitled book'),
-        author: parsed?.author && parsed.author !== 'Author' ? parsed.author : 'Unknown author',
+        title: parsed?.title && !/^untitled|^imported draft$/i.test(parsed.title) ? parsed.title : (pdfMeta?.title || base || 'Untitled book'),
+        author: parsed?.author && parsed.author !== 'Author' ? parsed.author : (pdfMeta?.author || 'Unknown author'),
         fileName: file.name,
         fileType: file.type || 'application/octet-stream',
         fileSize: file.size,
         storage,
         progress: 0,
         isFinished: false,
+        isGlobal: false,
         note: '',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -168,9 +178,22 @@ export const LibraryView: React.FC = () => {
     try {
       const blob = book.storage === 'device' ? await getDeviceBookBlob(book.id) : await getCloudBookBlob(book);
       const ext = book.fileName.split('.').pop()?.toLowerCase();
-      if (ext === 'pdf') setPdfUrl(URL.createObjectURL(blob));
-      else {
-        const file = new File([blob], book.fileName, { type: book.fileType });
+      const file = new File([blob], book.fileName, { type: book.fileType });
+      if (ext === 'pdf') {
+        // Extract real text so the PDF reads like every other book; fall back to
+        // the native viewer for scanned or encrypted files with no text layer.
+        let handled = false;
+        try {
+          const parsed = await parsePdfFile(file);
+          if (parsed.chapters.some((chapter) => chapter.content.trim())) {
+            setReaderDoc({ title: parsed.title || book.title, author: parsed.author || book.author, chapters: parsed.chapters.map((chapter) => ({ title: chapter.title, content: chapter.content })) });
+            handled = true;
+          }
+        } catch {
+          // Parsing failed — use the browser's own PDF viewer below.
+        }
+        if (!handled) setPdfUrl(URL.createObjectURL(blob));
+      } else {
         const parsed = await parseManuscriptFile(file);
         setReaderDoc({ title: parsed.title || book.title, author: parsed.author || book.author, chapters: parsed.chapters.map((chapter) => ({ title: chapter.title, content: chapter.content })) });
       }
@@ -287,6 +310,21 @@ export const LibraryView: React.FC = () => {
                   <input aria-label="Reading progress" type="range" min="0" max="100" value={activeBook.progress} onChange={(e) => setProgress(Number(e.target.value))} className="w-full accent-[#c79c65]" />
                   <div className="flex justify-between text-[10px] text-white/35 mt-1"><span>Start</span><span>Finish</span></div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void saveBook({ ...activeBook, isGlobal: !activeBook.isGlobal })}
+                  className={`rounded-xl border p-4 text-left transition-colors ${activeBook.isGlobal ? 'border-[#c79c65]/60 bg-[#c79c65]/10' : 'border-white/10 bg-white/[0.035] hover:bg-white/[0.06]'}`}
+                >
+                  <span className="flex items-start gap-2.5">
+                    <span className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${activeBook.isGlobal ? 'bg-[#c79c65] border-[#c79c65] text-[#211f1c]' : 'border-white/25'}`}>
+                      {activeBook.isGlobal && <Check className="w-3 h-3" />}
+                    </span>
+                    <span>
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-white/85"><Globe className="w-3.5 h-3.5" /> Global book</span>
+                      <span className="block text-[10px] leading-relaxed text-white/45 mt-1">Internet-referenced: plot point outsourcing for this book is grounded in real web sources.</span>
+                    </span>
+                  </span>
+                </button>
                 <div className="flex-1 flex flex-col min-h-[180px]"><label className="text-[11px] font-medium text-white/70 mb-2">Private reading note</label><textarea value={noteDraft} onChange={(e) => setNoteDraft(e.target.value)} placeholder="A thought, quote, or idea to revisit…" className="flex-1 min-h-[150px] resize-none rounded-xl border border-white/10 bg-black/15 p-3 text-xs leading-relaxed text-white placeholder:text-white/30 outline-none focus:border-[#c79c65]/60" /><button onClick={() => void saveNote()} className="mt-2 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-2 text-xs text-white/80">Save note</button></div>
                 <div className="flex items-center gap-2 text-[10px] text-white/35"><ShieldCheck className="w-3.5 h-3.5" /> {activeBook.storage === 'cloud' ? 'Private to your FOLIO account' : 'Stored only in this browser'}</div>
               </aside>
@@ -300,11 +338,13 @@ export const LibraryView: React.FC = () => {
         <div><SectionEyebrow>Reading room · source library</SectionEyebrow><div className="flex items-center gap-3 mt-2"><div className="w-10 h-10 rounded-xl bg-[#ebe2d3] text-[#66543d] flex items-center justify-center"><Library className="w-5 h-5" /></div><div><h1 className="font-display text-3xl sm:text-[38px] font-semibold tracking-tight text-ink">Reading Library</h1><p className="text-xs text-ink-secondary mt-1">A considered shelf for the books that inform your work.</p></div></div></div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-1 bg-subtle border border-line rounded-xl" role="tablist" aria-label="Library storage location">
-            <button onClick={() => setStorage('device')} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-medium transition-colors ${storage === 'device' ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'}`}><HardDrive className="w-3.5 h-3.5" /> This device</button>
-            <button onClick={() => setStorage('cloud')} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-medium transition-colors ${storage === 'cloud' ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'}`}><Cloud className="w-3.5 h-3.5" /> Cloud</button>
+            <button type="button" role="tab" aria-selected={storage === 'device'} aria-pressed={storage === 'device'} onClick={() => chooseStorage('device')} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-medium transition-colors ${storage === 'device' ? 'bg-surface text-ink shadow-sm ring-1 ring-line-strong' : 'text-ink-muted hover:text-ink'}`}><HardDrive className="w-3.5 h-3.5" /> This device{storage === 'device' && <Check className="w-3 h-3 text-sage" />}</button>
+            <button type="button" role="tab" aria-selected={storage === 'cloud'} aria-pressed={storage === 'cloud'} onClick={() => chooseStorage('cloud')} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[11px] font-medium transition-colors ${storage === 'cloud' ? 'bg-surface text-ink shadow-sm ring-1 ring-line-strong' : 'text-ink-muted hover:text-ink'}`}><Cloud className="w-3.5 h-3.5" /> Cloud{storage === 'cloud' && <Check className="w-3 h-3 text-sage" />}</button>
           </div>
-          <Button variant="primary" size="md" onClick={() => fileInput.current?.click()} disabled={uploading}><Upload className="w-4 h-4" /> {uploading ? 'Saving…' : 'Add a book'}</Button>
+          <Button variant="primary" size="md" onClick={() => fileInput.current?.click()} disabled={uploading || (storage === 'cloud' && !session?.user?.id)}><Upload className="w-4 h-4" /> {uploading ? 'Saving…' : storage === 'cloud' && !session?.user?.id ? 'Sign in for cloud' : 'Add a book'}</Button>
         </div>
+        <p role="status" className="text-[11px] text-ink-muted -mt-2">New books save to <strong className="text-ink-secondary">{storage === 'device' ? 'This device' : 'Cloud'}</strong>. Changing this shelf does not move books already stored elsewhere.</p>
+        <p className="text-[10px] text-ink-muted -mt-1">Supports PDF, EPUB, DOCX, Markdown, TXT, and HTML · up to 50 MB each.</p>
       </div>
 
       <Panel className="relative overflow-hidden mb-7 border-[#d6c7af] dark:border-line bg-[#f4efe6] dark:bg-surface">
