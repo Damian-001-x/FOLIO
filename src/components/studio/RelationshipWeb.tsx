@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Network,
   Plus,
@@ -181,6 +182,9 @@ export const RelationshipWeb: React.FC<RelationshipWebProps> = ({
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestions, setSuggestions] = useState<SuggestedEdge[]>([]);
   const [showSuggestPicker, setShowSuggestPicker] = useState(false);
+  const [suggestPickerPosition, setSuggestPickerPosition] = useState<{ top: number; left: number } | null>(null);
+  const suggestPickerButtonRef = useRef<HTMLButtonElement>(null);
+  const suggestPickerRef = useRef<HTMLDivElement>(null);
   const [selectedSuggestCharacterIds, setSelectedSuggestCharacterIds] = useState<string[]>(() => book.characters.map((c) => c.id));
   const suggestSelectionBookId = useRef(book.id);
   const castIdsKey = book.characters.map((c) => c.id).join('|');
@@ -201,6 +205,46 @@ export const RelationshipWeb: React.FC<RelationshipWebProps> = ({
       return [...current.filter((id) => castIds.includes(id)), ...castIds.filter((id) => !currentSet.has(id))];
     });
   }, [book.id, castIdsKey]);
+
+  useEffect(() => {
+    if (!showSuggestPicker) return;
+    const closeIfOutside = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        !suggestPickerRef.current?.contains(target) &&
+        !suggestPickerButtonRef.current?.contains(target)
+      ) {
+        setShowSuggestPicker(false);
+      }
+    };
+    const closeOnScrollOrResize = () => setShowSuggestPicker(false);
+    document.addEventListener('pointerdown', closeIfOutside);
+    window.addEventListener('scroll', closeOnScrollOrResize, true);
+    window.addEventListener('resize', closeOnScrollOrResize);
+    return () => {
+      document.removeEventListener('pointerdown', closeIfOutside);
+      window.removeEventListener('scroll', closeOnScrollOrResize, true);
+      window.removeEventListener('resize', closeOnScrollOrResize);
+    };
+  }, [showSuggestPicker]);
+
+  const openSuggestPicker = () => {
+    if (showSuggestPicker) {
+      setShowSuggestPicker(false);
+      return;
+    }
+    const rect = suggestPickerButtonRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const menuWidth = 288;
+    const menuHeight = Math.min(320, window.innerHeight - 16);
+    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+    const top = rect.bottom + menuHeight + 6 <= window.innerHeight
+      ? rect.bottom + 6
+      : Math.max(8, rect.top - menuHeight - 6);
+    setSuggestPickerPosition({ top, left });
+    setShowSuggestPicker(true);
+  };
 
   const selectedSuggestCharacters = book.characters.filter((c) => selectedSuggestCharacterIds.includes(c.id));
   const charById = useMemo(() => new Map(book.characters.map((c) => [c.id, c])), [book.characters]);
@@ -796,54 +840,62 @@ ${castList}`;
             <Button size="sm" variant="outline" onClick={handleExportSvg} title="Download SVG diagram">
               <Download className="w-3.5 h-3.5" /> SVG
             </Button>
-            <div className="relative">
-              <button
-                type="button"
-                aria-expanded={showSuggestPicker}
-                aria-label="Choose characters for AI tie suggestions"
-                onClick={() => setShowSuggestPicker((open) => !open)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-line bg-canvas text-ink-secondary hover:text-ink text-[11px] font-medium"
-              >
-                <Users className="w-3.5 h-3.5" />
-                Cast {selectedSuggestCharacters.length}/{book.characters.length}
-                <ChevronDown className={`w-3 h-3 transition-transform ${showSuggestPicker ? 'rotate-180' : ''}`} />
-              </button>
-              {showSuggestPicker && (
-                <div className="absolute right-0 top-full z-30 mt-1 w-72 max-h-72 overflow-y-auto rounded-xl border border-line-strong bg-surface p-3 shadow-sheet">
-                  <div className="mb-2 flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-semibold text-ink">Characters to include</div>
-                      <p className="mt-0.5 text-[10px] leading-snug text-ink-muted">Suggestions will only connect checked characters.</p>
-                    </div>
-                    <div className="flex shrink-0 gap-1">
-                      <button type="button" onClick={() => setSelectedSuggestCharacterIds(book.characters.map((c) => c.id))} className="text-[10px] text-accent hover:underline">All</button>
-                      <button type="button" onClick={() => setSelectedSuggestCharacterIds([])} className="text-[10px] text-ink-muted hover:text-ink">None</button>
-                    </div>
-                  </div>
-                  <div className="space-y-0.5">
-                    {book.characters.map((character) => (
-                      <label key={character.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-xs text-ink hover:bg-subtle">
-                        <input
-                          type="checkbox"
-                          checked={selectedSuggestCharacterIds.includes(character.id)}
-                          onChange={(event) => setSelectedSuggestCharacterIds((current) => event.target.checked
-                            ? [...current, character.id]
-                            : current.filter((id) => id !== character.id))}
-                          className="rounded accent-[var(--accent)]"
-                        />
-                        <span className="min-w-0 flex-1 truncate">{getCharacterDisplayName(character.name)}</span>
-                        <span className="text-[10px] text-ink-muted capitalize">{character.role}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+            <button
+              ref={suggestPickerButtonRef}
+              type="button"
+              aria-expanded={showSuggestPicker}
+              aria-controls="relationship-suggest-cast-picker"
+              aria-label="Choose characters for AI tie suggestions"
+              onClick={openSuggestPicker}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-line bg-canvas text-ink-secondary hover:text-ink text-[11px] font-medium"
+            >
+              <Users className="w-3.5 h-3.5" />
+              Cast {selectedSuggestCharacters.length}/{book.characters.length}
+              <ChevronDown className={`w-3 h-3 transition-transform ${showSuggestPicker ? 'rotate-180' : ''}`} />
+            </button>
             <Button size="sm" variant="primary" onClick={handleSuggestTies} disabled={suggestLoading}>
               {suggestLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
               Suggest Ties
             </Button>
           </div>
+          {showSuggestPicker && suggestPickerPosition && createPortal(
+            <div
+              ref={suggestPickerRef}
+              id="relationship-suggest-cast-picker"
+              role="dialog"
+              aria-label="Choose characters for tie suggestions"
+              style={{ position: 'fixed', top: suggestPickerPosition.top, left: suggestPickerPosition.left, maxHeight: 'min(20rem, calc(100vh - 1rem))' }}
+              className="z-[1000] w-72 overflow-y-auto rounded-xl border border-line-strong bg-surface p-3 shadow-sheet"
+            >
+              <div className="mb-2 flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-ink">Characters to include</div>
+                  <p className="mt-0.5 text-[10px] leading-snug text-ink-muted">Suggestions will only connect checked characters.</p>
+                </div>
+                <div className="flex shrink-0 gap-1">
+                  <button type="button" onClick={() => setSelectedSuggestCharacterIds(book.characters.map((c) => c.id))} className="text-[10px] text-accent hover:underline">All</button>
+                  <button type="button" onClick={() => setSelectedSuggestCharacterIds([])} className="text-[10px] text-ink-muted hover:text-ink">None</button>
+                </div>
+              </div>
+              <div className="space-y-0.5">
+                {book.characters.map((character) => (
+                  <label key={character.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-xs text-ink hover:bg-subtle">
+                    <input
+                      type="checkbox"
+                      checked={selectedSuggestCharacterIds.includes(character.id)}
+                      onChange={(event) => setSelectedSuggestCharacterIds((current) => event.target.checked
+                        ? [...current, character.id]
+                        : current.filter((id) => id !== character.id))}
+                      className="rounded accent-[var(--accent)]"
+                    />
+                    <span className="min-w-0 flex-1 truncate">{getCharacterDisplayName(character.name)}</span>
+                    <span className="text-[10px] text-ink-muted capitalize">{character.role}</span>
+                  </label>
+                ))}
+              </div>
+            </div>,
+            document.body
+          )}
         </div>
 
         {/* All 7 Dynamic Filter Pills */}
