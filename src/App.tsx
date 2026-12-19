@@ -25,6 +25,7 @@ import OutsourceView from './components/modules/OutsourceView';
 import { ProofreadView } from './components/modules/ProofreadView';
 import { NarrativeLabView } from './components/modules/NarrativeLabView';
 import { AIStudioView } from './components/modules/AIStudioView';
+import { AIAuthorView } from './components/modules/AIAuthorView';
 import { TeamReviewView } from './components/modules/TeamReviewView';
 import { PipelineView } from './components/modules/PipelineView';
 import { GalleyView } from './components/modules/GalleyView';
@@ -163,6 +164,8 @@ export function App() {
         return <NarrativeLabView />;
       case 'ai-studio':
         return <AIStudioView />;
+      case 'ai-author':
+        return <AIAuthorView />;
       case 'team':
         return <TeamReviewView />;
       case 'pipeline':

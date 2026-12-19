@@ -12,6 +12,7 @@ export type NavModule =
   | 'proofread'
   | 'narrative-lab'
   | 'ai-studio'
+  | 'ai-author'
   | 'team'
   | 'pipeline'
   | 'galley'

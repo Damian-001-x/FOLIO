@@ -45,6 +45,7 @@ const MODULE_TITLES: Record<NavModule, string> = {
   proofread: 'Proofread & Style Lab',
   'narrative-lab': 'Narrative Intelligence Lab',
   'ai-studio': 'AI Co-Author & Editorial Suite',
+  'ai-author': 'AI Author Control Room',
   team: 'Publishing Team & Review Queue',
   pipeline: 'Production Pipeline',
   galley: 'Galley Proof & Typesetting',

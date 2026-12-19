@@ -16,6 +16,7 @@ import {
   MessageSquareText,
   KanbanSquare,
   BookMarked,
+  Bot,
   Rocket,
   Settings,
   ShieldCheck,
@@ -61,6 +62,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'proofread', label: 'Proofread Lab', icon: SpellCheck },
       { id: 'narrative-lab', label: 'Narrative Lab', icon: Compass },
       { id: 'ai-studio', label: 'AI Studio', icon: Sparkles },
+      { id: 'ai-author', label: 'AI Author', icon: Bot },
     ],
   },
   {
