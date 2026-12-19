@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { jsonrepair } from 'jsonrepair';
 import {
   ArrowRight,
   BookOpen,
@@ -21,7 +22,6 @@ import {
 } from 'lucide-react';
 import { useActiveBook, useAppStore } from '../../store/useAppStore';
 import { runAITask } from '../../lib/ai/aiEngine';
-import { safeParseJson } from '../../lib/ai/characterStudio';
 import { AIProvider, BookProject, Chapter } from '../../types';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
 
@@ -94,6 +94,43 @@ function loadAudits(): Record<string, AuthorAudit> {
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
+  }
+}
+
+function extractJsonObject(raw: string): string {
+  const start = raw.indexOf('{');
+  if (start < 0) throw new Error('The AI response did not contain a JSON object.');
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return raw.slice(start, index + 1);
+    }
+  }
+  throw new Error('The AI response contained an incomplete JSON object.');
+}
+
+function parseAuthorJson(raw: string): any {
+  const candidate = extractJsonObject(raw);
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    try {
+      return JSON.parse(jsonrepair(candidate));
+    } catch {
+      throw new Error('The AI returned malformed structured data. Please retry the check; no book changes were made.');
+    }
   }
 }
 
@@ -314,7 +351,7 @@ export const AIAuthorView: React.FC = () => {
     if (!responseText) {
       throw new Error(serverError || 'AI Author needs Gemini. Add a Gemini key in Settings → AI Hub or configure GEMINI_API_KEY on the server.');
     }
-    return safeParseJson(responseText) as AuthorPlan;
+    return parseAuthorJson(responseText) as AuthorPlan;
   };
 
   const buildPlanningPrompt = (currentBook: BookProject, authorBrief: string, mode: 'start' | 'fill' | 'continue') => {
@@ -419,7 +456,7 @@ export const AIAuthorView: React.FC = () => {
         forceProvider: proseProvider,
       });
       if (!result.isLiveApi) throw new Error('The book-health check needs a live AI provider. Configure one in AI Settings, then retry.');
-      const parsed = safeParseJson(result.text);
+      const parsed = parseAuthorJson(result.text);
       if (!parsed || typeof parsed !== 'object') throw new Error('The AI returned an unreadable health check. Please run it again.');
       const normalized = normalizeAudit(parsed, new Set(latest.chapters.map((chapter) => chapter.number)));
       if (!normalized.checks.length) throw new Error('The AI returned no status checks. Please run the audit again.');
