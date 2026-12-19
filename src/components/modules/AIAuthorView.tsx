@@ -22,12 +22,13 @@ import {
 } from 'lucide-react';
 import { useActiveBook, useAppStore } from '../../store/useAppStore';
 import { runAITask } from '../../lib/ai/aiEngine';
-import { AIProvider, BookProject, Chapter } from '../../types';
+import { AIProvider, BookProject, Chapter, CodexCategory } from '../../types';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
 
 interface AuthorProfile {
   enabled: boolean;
   authorized: boolean;
+  canonAuthorized: boolean;
   brief: string;
   chaptersPerPass: number;
 }
@@ -86,7 +87,31 @@ interface CorrectionPreview {
   model: string;
 }
 
+type CanonEntityKind = 'character' | 'codex' | 'plot_thread' | 'story_beat' | 'metadata';
+type CanonOperation = 'create' | 'update' | 'delete';
+type CanonProposalState = 'pending' | 'applied' | 'dismissed';
+
+interface CanonProposal {
+  id: string;
+  entity: CanonEntityKind;
+  operation: CanonOperation;
+  targetName?: string;
+  title: string;
+  rationale: string;
+  data: Record<string, any>;
+  state: CanonProposalState;
+}
+
+interface CanonReview {
+  summary: string;
+  proposals: CanonProposal[];
+  generatedAt: string;
+  provider: AIProvider;
+  model: string;
+}
+
 const AUDIT_STORAGE_KEY = 'folio_ai_author_audits_v1';
+const CANON_STORAGE_KEY = 'folio_ai_author_canon_reviews_v1';
 
 function loadAudits(): Record<string, AuthorAudit> {
   try {
@@ -95,6 +120,48 @@ function loadAudits(): Record<string, AuthorAudit> {
   } catch {
     return {};
   }
+}
+
+function loadCanonReviews(): Record<string, CanonReview> {
+  try {
+    const raw = localStorage.getItem(CANON_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeName(value: string) {
+  return value.trim().toLocaleLowerCase().replace(/\s+/g, ' ');
+}
+
+function safeText(value: unknown, max = 5000): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function safeStringList(value: unknown, maxItems = 12): string[] {
+  return Array.isArray(value) ? value.slice(0, maxItems).map((item) => safeText(item, 240)).filter(Boolean) : [];
+}
+
+function normalizeCanonProposals(raw: any): CanonProposal[] {
+  const entities: CanonEntityKind[] = ['character', 'codex', 'plot_thread', 'story_beat', 'metadata'];
+  const operations: CanonOperation[] = ['create', 'update', 'delete'];
+  if (!Array.isArray(raw?.proposals)) return [];
+  return raw.proposals.slice(0, 14).flatMap((proposal: any, index: number) => {
+    if (!entities.includes(proposal.entity) || !operations.includes(proposal.operation)) return [];
+    if (proposal.entity === 'metadata' && proposal.operation === 'delete') return [];
+    const data = proposal.data && typeof proposal.data === 'object' && !Array.isArray(proposal.data) ? proposal.data : {};
+    return [{
+      id: String(proposal.id || `canon-${Date.now()}-${index}`),
+      entity: proposal.entity as CanonEntityKind,
+      operation: proposal.operation as CanonOperation,
+      targetName: safeText(proposal.targetName, 160) || undefined,
+      title: safeText(proposal.title, 180) || `${proposal.operation} ${proposal.entity.replace('_', ' ')}`,
+      rationale: safeText(proposal.rationale, 800),
+      data,
+      state: 'pending' as const,
+    }];
+  });
 }
 
 function extractJsonObject(raw: string): string {
@@ -170,7 +237,7 @@ function checkTone(status: AuthorCheckStatus): 'sage' | 'danger' | 'brass' {
   return status === 'on_track' ? 'sage' : status === 'blocked' ? 'danger' : 'brass';
 }
 
-const DEFAULT_PROFILE: AuthorProfile = { enabled: false, authorized: false, brief: '', chaptersPerPass: 1 };
+const DEFAULT_PROFILE: AuthorProfile = { enabled: false, authorized: false, canonAuthorized: false, brief: '', chaptersPerPass: 1 };
 const PROFILE_STORAGE_KEY = 'folio_ai_author_profiles_v1';
 
 function loadProfiles(): Record<string, AuthorProfile> {
@@ -202,6 +269,15 @@ export const AIAuthorView: React.FC = () => {
   const aiSettings = useAppStore((s) => s.aiSettings);
   const createChapter = useAppStore((s) => s.createChapter);
   const updateChapter = useAppStore((s) => s.updateChapter);
+  const updateBook = useAppStore((s) => s.updateBook);
+  const createCharacter = useAppStore((s) => s.createCharacter);
+  const updateCharacter = useAppStore((s) => s.updateCharacter);
+  const deleteCharacter = useAppStore((s) => s.deleteCharacter);
+  const createCodexEntry = useAppStore((s) => s.createCodexEntry);
+  const updateCodexEntry = useAppStore((s) => s.updateCodexEntry);
+  const addBeat = useAppStore((s) => s.addBeat);
+  const updateBeat = useAppStore((s) => s.updateBeat);
+  const addPlotThread = useAppStore((s) => s.addPlotThread);
   const addAIRun = useAppStore((s) => s.addAIRun);
   const createSnapshot = useAppStore((s) => s.createSnapshot);
   const selectChapter = useAppStore((s) => s.selectChapter);
@@ -219,6 +295,10 @@ export const AIAuthorView: React.FC = () => {
   const [audits, setAudits] = useState<Record<string, AuthorAudit>>(loadAudits);
   const [auditRunning, setAuditRunning] = useState(false);
   const [auditError, setAuditError] = useState('');
+  const [canonReviews, setCanonReviews] = useState<Record<string, CanonReview>>(loadCanonReviews);
+  const [canonRunning, setCanonRunning] = useState(false);
+  const [canonError, setCanonError] = useState('');
+  const [canonInstruction, setCanonInstruction] = useState('');
   const [selectedActionId, setSelectedActionId] = useState('');
   const [correctionChapterId, setCorrectionChapterId] = useState(book.chapters[0]?.id || '');
   const [correctionInstruction, setCorrectionInstruction] = useState('');
@@ -247,6 +327,8 @@ export const AIAuthorView: React.FC = () => {
   const targetChapterCount = Math.max(1, Math.ceil(book.targetTotalWords / 3200));
   const localRequirements = getBookRequirements(book, profile.brief);
   const audit = audits[book.id] || null;
+  const canonReview = canonReviews[book.id] || null;
+  const pendingCanonProposals = canonReview?.proposals.filter((proposal) => proposal.state === 'pending') || [];
   const openActions = audit?.actions.filter((action) => action.state === 'open') || [];
   const selectedAction = audit?.actions.find((action) => action.id === selectedActionId);
   const correctionComposerOpen = selectedActionId === 'manual' || Boolean(selectedAction);
@@ -286,6 +368,10 @@ export const AIAuthorView: React.FC = () => {
   useEffect(() => {
     try { localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify(audits)); } catch { /* latest audit stays available for this session */ }
   }, [audits]);
+
+  useEffect(() => {
+    try { localStorage.setItem(CANON_STORAGE_KEY, JSON.stringify(canonReviews)); } catch { /* proposed changes remain available for this session */ }
+  }, [canonReviews]);
 
   useEffect(() => {
     if (!book.chapters.some((chapter) => chapter.id === correctionChapterId)) {
@@ -468,6 +554,207 @@ export const AIAuthorView: React.FC = () => {
       setAuditError(error instanceof Error ? error.message : 'The book-health check failed.');
     } finally {
       setAuditRunning(false);
+    }
+  };
+
+  const runCanonWorkshop = async () => {
+    if (canonRunning) return;
+    if (pendingCanonProposals.length && !window.confirm('Replace the current review? Pending proposals will be discarded.')) return;
+    setCanonRunning(true);
+    setCanonError('');
+    try {
+      const latest = getLatestBook();
+      const material = [
+        `BOOK: ${latest.title} · ${latest.genre}`,
+        `AUTHOR DIRECTION: ${profile.brief || latest.metadata.logline || 'Use the existing manuscript and canon.'}`,
+        `CHARACTERS:\n${latest.characters.map((character) => `${character.name} [${character.role}] ${character.tagline}; age ${character.age}; occupation ${character.occupation}; origin ${character.origin}; desire ${character.psychology.coreDesire}; fear ${character.psychology.coreFear}; arc ${character.psychology.arcSummary}; voice ${character.voice.speechPattern}`).join('\n') || 'No character dossiers yet.'}`,
+        `WORLD CODEX:\n${latest.codex.map((entry) => `${entry.name} [${entry.category}] ${entry.summary}; details ${entry.details.slice(0, 350)}`).join('\n') || 'No Codex entries yet.'}`,
+        `PLOT THREADS:\n${latest.plotThreads.map((thread) => `${thread.name} [${thread.type}] ${thread.description}`).join('\n') || 'No plot threads yet.'}`,
+        `STORY BEATS:\n${latest.storyBeats.map((beat) => `${beat.act}: ${beat.label} (${beat.targetPercent}%) ${beat.description}`).join('\n') || 'No beats yet.'}`,
+        `CHAPTERS:\n${latest.chapters.map((chapter) => `Ch. ${chapter.number} ${chapter.title} [${chapter.status}] timeline ${chapter.timelineLabel}; synopsis: ${chapter.synopsis}`).join('\n') || 'No chapters yet.'}`,
+        `CURRENT PITCH: ${latest.metadata.logline}\nBACK-COVER COPY: ${latest.metadata.backCoverBlurb}`,
+      ].join('\n\n');
+      const prompt = [
+        'Act as the book’s story-bible editor. Propose concrete, canon-consistent changes that improve missing or weak worldbuilding, cast depth, relationships implied by the story, plot-thread tracking, story beats, or the book pitch.',
+        `AUTHOR'S SPECIFIC REQUEST: ${canonInstruction.trim().slice(0, 5000) || 'No specific request; identify the highest-value story-bible gaps and opportunities.'}`,
+        'Return strict JSON only: {"summary":"...","proposals":[{"id":"...","entity":"character|codex|plot_thread|story_beat|metadata","operation":"create|update|delete","targetName":"exact existing name for update/delete, empty for create","title":"short action title","rationale":"why this helps this specific book","data":{...}}]}. Return 2-8 proposals, prioritized. Updates/deletes must target exact existing names. Avoid duplicate characters or lore. Do not rewrite manuscript chapters here. Never delete unless an existing entry is clearly redundant, contradicted by established canon, and not referenced by chapters/threads; deletion still requires explicit author confirmation.',
+        'Character data may use name, role, tagline, age, occupation, origin, status, aliases, personalityTraits, flaws, virtues, bio, notes, psychology (archetype, coreDesire, coreFear, ghostWound, misbeliefLie, truthNeeded, arcType, arcSummary, moralAlignment), and voice (speechPattern, vocabularyLevel, verbalTics, sampleLine). Codex data may use name, category, summary, details, tags, pronunciation, era, spellcheckSafe, color. Plot-thread data may use name, type, description. Story-beat data may use act, label, description, targetPercent. Metadata data may use logline, backCoverBlurb, authorBio, dedication, epigraph, acknowledgments, keywords, compTitles, genre, or portfolioThemes. Only include fields that actually need changes.',
+        `BOOK BIBLE MATERIAL:\n${material}`,
+      ].join('\n\n');
+      const result = await runAITask({ role: 'dev_editor', prompt, book: latest, settings: aiSettings, forceProvider: proseProvider });
+      if (!result.isLiveApi) throw new Error('Canon proposals need a live AI provider. Configure one in AI Settings, then retry.');
+      const parsed = parseAuthorJson(result.text);
+      const proposals = normalizeCanonProposals(parsed);
+      if (!proposals.length) throw new Error('The AI returned no usable Codex, character, or story-bible proposals. Try again with more book context.');
+      const review: CanonReview = {
+        summary: safeText(parsed.summary, 1000) || 'Review these proposed additions and edits to your story bible.',
+        proposals,
+        generatedAt: new Date().toISOString(),
+        provider: result.providerUsed,
+        model: result.modelUsed,
+      };
+      setCanonReviews((current) => ({ ...current, [book.id]: review }));
+      addAIRun({ provider: result.providerUsed, model: result.modelUsed, role: 'dev_editor', prompt, output: result.text, applied: false });
+    } catch (error) {
+      setCanonError(error instanceof Error ? error.message : 'Could not prepare story-bible proposals.');
+    } finally {
+      setCanonRunning(false);
+    }
+  };
+
+  const setCanonProposalState = (proposalId: string, state: CanonProposalState) => {
+    setCanonReviews((current) => {
+      const review = current[book.id];
+      if (!review) return current;
+      return {
+        ...current,
+        [book.id]: { ...review, proposals: review.proposals.map((proposal) => proposal.id === proposalId ? { ...proposal, state } : proposal) },
+      };
+    });
+  };
+
+  const applyCanonProposal = (proposal: CanonProposal) => {
+    if (proposal.state !== 'pending') return;
+    if (!profile.canonAuthorized) {
+      setCanonError('Authorize story-bible changes before applying proposals. Each proposal still needs its own approval.');
+      return;
+    }
+    const latest = getLatestBook();
+    const data = proposal.data;
+    const targetName = proposal.targetName || safeText(data.targetName, 180);
+    const matchByName = <T extends { name: string }>(items: T[], name: string) => items.filter((item) => normalizeName(item.name) === normalizeName(name));
+
+    if (proposal.operation === 'delete' && !window.confirm(`Delete “${targetName}” from ${proposal.entity.replace('_', ' ')}? This is destructive and may remove linked references.`)) return;
+
+    try {
+      if (proposal.entity === 'character') {
+        const match = proposal.operation === 'create' ? null : matchByName(latest.characters, targetName);
+        if (proposal.operation !== 'create' && match?.length !== 1) throw new Error(match?.length ? `More than one character is named “${targetName}”; rename or resolve the duplicate first.` : `Could not find character “${targetName}”.`);
+        const existing = match?.[0];
+        if (proposal.operation === 'delete') {
+          deleteCharacter(existing!.id);
+        } else {
+          const name = safeText(data.name, 100) || existing?.name || '';
+          if (!name) throw new Error('Character proposal needs a name.');
+          if (matchByName(latest.characters, name).some((character) => character.id !== existing?.id)) throw new Error(`“${name}” already exists in the Cast Bible.`);
+          const roles = ['protagonist', 'antagonist', 'mentor', 'ally', 'foil', 'supporting'];
+          const statuses = ['alive', 'deceased', 'unknown', 'transformed'];
+          const arcs = ['positive', 'negative', 'flat'];
+          const patch: Record<string, any> = {
+            name,
+            ...(roles.includes(data.role) ? { role: data.role } : {}),
+            ...(['tagline', 'age', 'occupation', 'origin', 'bio', 'notes'].reduce((out, key) => { const value = safeText(data[key], key === 'bio' ? 3000 : 600); if (value) out[key] = value; return out; }, {} as Record<string, string>)),
+            ...(statuses.includes(data.status) ? { status: data.status } : {}),
+            ...(Array.isArray(data.aliases) ? { aliases: safeStringList(data.aliases) } : {}),
+            ...(Array.isArray(data.personalityTraits) ? { personalityTraits: safeStringList(data.personalityTraits) } : {}),
+            ...(Array.isArray(data.flaws) ? { flaws: safeStringList(data.flaws) } : {}),
+            ...(Array.isArray(data.virtues) ? { virtues: safeStringList(data.virtues) } : {}),
+          };
+          if (data.psychology && typeof data.psychology === 'object') {
+            const psychology: Record<string, any> = { ...(existing?.psychology || {}) };
+            for (const key of ['archetype', 'mbti', 'enneagram', 'coreDesire', 'coreFear', 'ghostWound', 'misbeliefLie', 'truthNeeded', 'arcSummary', 'moralAlignment']) {
+              if (typeof data.psychology[key] === 'string') psychology[key] = safeText(data.psychology[key], 700);
+            }
+            if (arcs.includes(data.psychology.arcType)) psychology.arcType = data.psychology.arcType;
+            patch.psychology = psychology;
+          }
+          if (data.voice && typeof data.voice === 'object') {
+            const voice: Record<string, any> = { ...(existing?.voice || {}) };
+            for (const key of ['speechPattern', 'vocabularyLevel', 'verbalTics', 'sampleLine']) {
+              if (typeof data.voice[key] === 'string') voice[key] = safeText(data.voice[key], 700);
+            }
+            patch.voice = voice;
+          }
+          if (existing) updateCharacter(existing.id, patch);
+          else {
+            createCharacter(name, roles.includes(data.role) ? data.role : 'supporting');
+            const createdId = useAppStore.getState().activeCharacterId;
+            if (createdId) updateCharacter(createdId, patch);
+          }
+        }
+      } else if (proposal.entity === 'codex') {
+        const match = proposal.operation === 'create' ? null : matchByName(latest.codex, targetName);
+        if (proposal.operation !== 'create' && match?.length !== 1) throw new Error(match?.length ? `More than one Codex entry is named “${targetName}”; resolve the duplicate first.` : `Could not find Codex entry “${targetName}”.`);
+        const existing = match?.[0];
+        if (proposal.operation === 'delete') {
+          updateBook(book.id, {
+            codex: latest.codex.filter((entry) => entry.id !== existing!.id).map((entry) => ({ ...entry, relatedIds: (entry.relatedIds || []).filter((id) => id !== existing!.id) })),
+            chapters: latest.chapters.map((chapter) => ({
+              ...chapter,
+              codexIds: (chapter.codexIds || []).filter((id) => id !== existing!.id),
+              scenes: chapter.scenes?.map((scene) => ({ ...scene, codexIds: (scene.codexIds || []).filter((id) => id !== existing!.id) })),
+            })),
+          });
+        } else {
+          const name = safeText(data.name, 120) || existing?.name || '';
+          if (!name) throw new Error('Codex proposal needs an entry name.');
+          if (matchByName(latest.codex, name).some((entry) => entry.id !== existing?.id)) throw new Error(`“${name}” already exists in the World Codex.`);
+          const categories: CodexCategory[] = ['location', 'faction', 'system', 'artifact', 'culture', 'history', 'glossary'];
+          const patch: Record<string, any> = { name };
+          if (categories.includes(data.category)) patch.category = data.category;
+          for (const key of ['summary', 'details', 'pronunciation', 'era', 'color']) { const value = safeText(data[key], key === 'details' ? 3500 : 800); if (value) patch[key] = value; }
+          if (Array.isArray(data.tags)) patch.tags = safeStringList(data.tags);
+          if (typeof data.spellcheckSafe === 'boolean') patch.spellcheckSafe = data.spellcheckSafe;
+          if (existing) updateCodexEntry(existing.id, patch);
+          else createCodexEntry({ name, category: categories.includes(data.category) ? data.category : 'glossary', summary: '', details: '', tags: [], relatedIds: [], color: '#64748B', spellcheckSafe: true, ...patch });
+        }
+      } else if (proposal.entity === 'plot_thread') {
+        const match = proposal.operation === 'create' ? null : matchByName(latest.plotThreads, targetName);
+        if (proposal.operation !== 'create' && match?.length !== 1) throw new Error(match?.length ? `More than one plot thread is named “${targetName}”; resolve the duplicate first.` : `Could not find plot thread “${targetName}”.`);
+        const existing = match?.[0];
+        if (proposal.operation === 'delete') {
+          updateBook(book.id, { plotThreads: latest.plotThreads.filter((thread) => thread.id !== existing!.id), timelineEvents: (latest.timelineEvents || []).filter((event) => event.threadId !== existing!.id) });
+        } else {
+          const name = safeText(data.name, 140) || existing?.name || '';
+          if (!name) throw new Error('Plot-thread proposal needs a name.');
+          if (matchByName(latest.plotThreads, name).some((thread) => thread.id !== existing?.id)) throw new Error(`“${name}” already exists in Plot Threads.`);
+          const types = ['main', 'subplot', 'character', 'mystery', 'theme'];
+          const patch = {
+            name,
+            description: safeText(data.description, 1200) || existing?.description || '',
+            type: (types.includes(data.type) ? data.type : existing?.type || 'subplot') as BookProject['plotThreads'][number]['type'],
+          };
+          if (existing) updateBook(book.id, { plotThreads: latest.plotThreads.map((thread) => thread.id === existing.id ? { ...thread, ...patch } : thread) });
+          else {
+            addPlotThread(name, patch.type, '#8B6B45');
+            const createdThread = getLatestBook().plotThreads.find((thread) => normalizeName(thread.name) === normalizeName(name));
+            if (createdThread && patch.description) updateBook(book.id, { plotThreads: getLatestBook().plotThreads.map((thread) => thread.id === createdThread.id ? { ...thread, description: patch.description } : thread) });
+          }
+        }
+      } else if (proposal.entity === 'story_beat') {
+        const match = proposal.operation === 'create' ? null : latest.storyBeats.filter((beat) => normalizeName(beat.label) === normalizeName(targetName));
+        if (proposal.operation !== 'create' && match?.length !== 1) throw new Error(match?.length ? `More than one beat is called “${targetName}”; resolve the duplicate first.` : `Could not find story beat “${targetName}”.`);
+        const existing = match?.[0];
+        if (proposal.operation === 'delete') updateBook(book.id, { storyBeats: latest.storyBeats.filter((beat) => beat.id !== existing!.id) });
+        else {
+          const label = safeText(data.label, 160) || existing?.label || '';
+          const description = safeText(data.description, 1500) || existing?.description || '';
+          if (!label || !description) throw new Error('Story-beat proposal needs both a label and description.');
+          if (latest.storyBeats.some((beat) => beat.id !== existing?.id && normalizeName(beat.label) === normalizeName(label))) throw new Error(`“${label}” already exists in Story Beats.`);
+          const targetPercent = Math.min(100, Math.max(0, Number(data.targetPercent) || existing?.targetPercent || 0));
+          if (existing) {
+            updateBeat(existing.id, { label, description, targetPercent });
+            const act = safeText(data.act, 100);
+            if (act && act !== existing.act) updateBook(book.id, { storyBeats: getLatestBook().storyBeats.map((beat) => beat.id === existing.id ? { ...beat, act } : beat) });
+          } else addBeat(safeText(data.act, 100) || 'Act', label, description, targetPercent);
+        }
+      } else if (proposal.entity === 'metadata') {
+        const metadataPatch: Record<string, any> = {};
+        const stringKeys = ['logline', 'backCoverBlurb', 'authorBio', 'dedication', 'epigraph', 'acknowledgments'];
+        for (const key of stringKeys) if (typeof data[key] === 'string' && data[key].trim()) metadataPatch[key] = safeText(data[key], key === 'backCoverBlurb' ? 2400 : 1200);
+        for (const key of ['keywords', 'compTitles']) if (Array.isArray(data[key])) metadataPatch[key] = safeStringList(data[key]);
+        const bookPatch: Record<string, any> = { ...(Object.keys(metadataPatch).length ? { metadata: { ...latest.metadata, ...metadataPatch } } : {}) };
+        if (typeof data.genre === 'string' && data.genre.trim()) bookPatch.genre = safeText(data.genre, 100);
+        if (Array.isArray(data.portfolioThemes)) bookPatch.portfolioThemes = safeStringList(data.portfolioThemes);
+        if (!Object.keys(bookPatch).length) throw new Error('Metadata proposal contains no supported fields.');
+        updateBook(book.id, bookPatch);
+      }
+
+      setCanonProposalState(proposal.id, 'applied');
+      setCanonError('');
+      pushToast(`Applied story-bible proposal: ${proposal.title}`, 'success');
+    } catch (error) {
+      setCanonError(error instanceof Error ? error.message : 'Could not apply that story-bible proposal.');
     }
   };
 
@@ -842,6 +1129,58 @@ export const AIAuthorView: React.FC = () => {
                 <div className="mt-2 text-[10px] text-ink-muted">Checked {new Date(audit.checkedAt).toLocaleString()}</div>
               </div>
             )}
+          </Panel>
+
+          <Panel className="p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <SectionEyebrow>World Codex & Story Bible</SectionEyebrow>
+                <h2 className="mt-1 font-display text-xl font-semibold text-ink">Review canon proposals</h2>
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">Ask AI to develop or refine characters, Codex entries, plot threads, story beats, and book metadata. Suggestions never change your canon until you authorize and approve each one.</p>
+              </div>
+              <Button size="sm" variant="primary" onClick={() => void runCanonWorkshop()} disabled={canonRunning || running}>
+                {canonRunning ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                {canonRunning ? 'Preparing…' : canonReview ? 'Refresh proposals' : 'Suggest story-bible edits'}
+              </Button>
+            </div>
+            <label className="block text-[10px] font-medium text-ink-secondary">What would you like AI to work on? <span className="font-normal text-ink-muted">(optional)</span>
+              <textarea rows={2} value={canonInstruction} onChange={(event) => setCanonInstruction(event.target.value)} placeholder="e.g. Add a rival faction tied to the river trade, deepen Mara’s character arc, or update the magic system's limitations…" className="mt-1 w-full resize-y rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-muted" />
+            </label>
+            <label className="flex items-start gap-2 rounded-lg border border-line bg-canvas p-3 text-[11px] leading-relaxed text-ink-secondary">
+              <input type="checkbox" checked={profile.canonAuthorized} onChange={(event) => { updateProfile({ canonAuthorized: event.target.checked }); setCanonError(''); }} className="mt-0.5 rounded accent-[var(--accent)]" />
+              <span><strong className="text-ink">Authorize canon changes.</strong> This enables the per-proposal approval buttons below; it does not automatically apply suggestions. You can revoke this permission at any time.</span>
+            </label>
+            {canonError && <div className="rounded-lg border border-danger/30 bg-danger-soft/30 p-2.5 text-[11px] text-danger">{canonError}</div>}
+            {!canonReview && <p className="rounded-lg bg-canvas p-3 text-xs leading-relaxed text-ink-muted">No story-bible review yet. Generate proposals to explore additions and edits; existing material is included as context to help avoid contradictions.</p>}
+            {canonReview && <>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+                <p className="min-w-0 flex-1 text-xs leading-relaxed text-ink-secondary">{canonReview.summary}</p>
+                <Badge variant={pendingCanonProposals.length ? 'brass' : 'sage'}>{pendingCanonProposals.length} pending</Badge>
+              </div>
+              <div className="text-[10px] text-ink-muted">Generated {new Date(canonReview.generatedAt).toLocaleString()} · {canonReview.provider} · {canonReview.model}</div>
+              <div className="space-y-2">
+                {canonReview.proposals.map((proposal) => (
+                  <div key={proposal.id} className={`rounded-xl border p-3 ${proposal.state === 'pending' ? 'border-line bg-canvas' : 'border-line/60 bg-subtle/50 opacity-75'}`}>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-semibold text-ink">{proposal.title}</span>
+                      <Badge variant={proposal.operation === 'delete' ? 'danger' : proposal.operation === 'create' ? 'sage' : 'brass'}>{proposal.operation}</Badge>
+                      <Badge variant="outline">{proposal.entity.replace('_', ' ')}</Badge>
+                      {proposal.targetName && <Badge variant="outline">{proposal.targetName}</Badge>}
+                      <span className="ml-auto text-[9px] uppercase tracking-wide text-ink-muted">{proposal.state}</span>
+                    </div>
+                    {proposal.rationale && <p className="mt-1 text-[10px] leading-relaxed text-ink-secondary">{proposal.rationale}</p>}
+                    {proposal.state === 'pending' && <details className="mt-2">
+                      <summary className="cursor-pointer text-[10px] text-accent">Preview proposed fields</summary>
+                      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-subtle p-2 text-[9px] leading-relaxed text-ink-secondary">{JSON.stringify(proposal.data, null, 2).slice(0, 5000)}</pre>
+                    </details>}
+                    {proposal.state === 'pending' && <div className="mt-2 flex flex-wrap gap-1.5">
+                      <Button size="sm" variant="primary" disabled={!profile.canonAuthorized} onClick={() => applyCanonProposal(proposal)}><Check className="h-3 w-3" /> Approve & apply</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setCanonProposalState(proposal.id, 'dismissed')}><X className="h-3 w-3" /> Dismiss</Button>
+                    </div>}
+                  </div>
+                ))}
+              </div>
+            </>}
           </Panel>
 
           <Panel className="p-5 space-y-4">
