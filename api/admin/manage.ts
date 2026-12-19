@@ -410,6 +410,9 @@ export default async function handler(req: any, res: any) {
       if (typeof s.default_signup_role === 'string' && ['author', 'editor', 'reviewer', 'reader'].includes(s.default_signup_role)) {
         patch.default_signup_role = s.default_signup_role;
       }
+      if (typeof s.workspace_save_default === 'string' && ['immediate', '1m', '5m', '15m', 'manual'].includes(s.workspace_save_default)) {
+        patch.workspace_save_default = s.workspace_save_default;
+      }
       if (typeof s.default_ai_provider === 'string' && ['openai', 'anthropic', 'gemini', 'ollama', 'offline_smart'].includes(s.default_ai_provider)) {
         patch.default_ai_provider = s.default_ai_provider;
       }

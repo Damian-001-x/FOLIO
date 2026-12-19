@@ -38,16 +38,16 @@ interface ImportMeta {
 const META: Record<ImportKind, ImportMeta> = {
   manuscript: {
     title: 'Import Manuscript Chapters',
-    subtitle: 'Drop a .docx, .epub, .md, .txt, or .html draft. Chapters auto-split by headings.',
-    accept: '.docx,.epub,.md,.markdown,.txt,.html,.htm',
-    formats: ['DOCX', 'EPUB', 'MD', 'TXT', 'HTML'],
+    subtitle: 'Drop a .docx, .epub, .pdf, .md, .txt, or .html draft. Chapters auto-split by headings.',
+    accept: '.docx,.epub,.pdf,.md,.markdown,.txt,.html,.htm',
+    formats: ['DOCX', 'EPUB', 'PDF', 'MD', 'TXT', 'HTML'],
     pastePlaceholder: '# Chapter 1: Arrival\nThe fog broke at dawn...\n\n# Chapter 2: The Signal\n...',
   },
   book: {
     title: 'Import Book Project',
-    subtitle: 'Restore a FOLIO JSON backup or spin up a brand-new book straight from .docx, .epub, .md, or .txt.',
-    accept: '.json,.docx,.epub,.md,.markdown,.txt,.html,.htm',
-    formats: ['JSON Backup', 'DOCX', 'EPUB', 'MD', 'TXT'],
+    subtitle: 'Restore a FOLIO JSON backup or spin up a brand-new book straight from .pdf, .docx, .epub, .md, or .txt.',
+    accept: '.json,.pdf,.docx,.epub,.md,.markdown,.txt,.html,.htm',
+    formats: ['JSON Backup', 'PDF', 'DOCX', 'EPUB', 'MD', 'TXT'],
     pastePlaceholder: '# My Novel Title\nPaste a Markdown/text manuscript or a FOLIO .json backup…',
   },
   characters: {

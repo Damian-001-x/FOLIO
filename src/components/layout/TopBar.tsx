@@ -19,6 +19,10 @@ import {
   Sparkles,
   Eye,
   EyeOff,
+  Cloud,
+  CloudOff,
+  RefreshCw,
+  Save,
 } from 'lucide-react';
 import { useAppStore, useActiveBook } from '../../store/useAppStore';
 import { useAuthStore, useIsVerifiedAdmin } from '../../store/useAuthStore';
@@ -27,6 +31,7 @@ import { NavModule, TeamRole } from '../../types';
 import { Button, Modal } from '../ui/Primitives';
 import { MagneticButton, OriginAwareMenu, SearchExpandButton } from '../ui/TactileMotion';
 import { exportDocx, exportEpub3, exportJsonBackup, exportMarkdown, exportPrintHtml, exportPrintPdf } from '../../lib/export/exporters';
+import { saveWorkspaceNow, useCloudSyncStore } from '../../lib/sync/appSync';
 
 const MODULE_TITLES: Record<NavModule, string> = {
   dashboard: 'Studio Home',
@@ -36,6 +41,7 @@ const MODULE_TITLES: Record<NavModule, string> = {
   architect: 'Story & Plot Architect',
   characters: 'Character Dossiers & Visual Studio',
   codex: 'Worldbuilding Codex',
+  outsource: 'Outsource Plot Points',
   proofread: 'Proofread & Style Lab',
   'narrative-lab': 'Narrative Intelligence Lab',
   'ai-studio': 'AI Co-Author & Editorial Suite',
@@ -61,6 +67,9 @@ export const TopBar: React.FC = () => {
   const activeBook = useActiveBook();
 
   const { session, profile, demoMode, systemConfig, signOut, exitDemoMode, updateOwnName, updatePassword } = useAuthStore();
+  const syncStatus = useCloudSyncStore((s) => s.status);
+  const syncMessage = useCloudSyncStore((s) => s.message);
+  const syncLastSyncedAt = useCloudSyncStore((s) => s.lastSyncedAt);
   const isVerifiedAdmin = useIsVerifiedAdmin();
   const toggleFocusDock = useStudioToolsStore((s) => s.toggleFocusDock);
   const focusDockOpen = useStudioToolsStore((s) => s.focusDockOpen);
@@ -82,6 +91,14 @@ export const TopBar: React.FC = () => {
   const canExport = isVerifiedAdmin || systemConfig.feature_flags.exports;
 
   const currentMember = activeBook.team.find((t) => t.role === activeRole) || activeBook.team[0];
+  const syncLabel = syncStatus === 'synced' ? 'Synced' : syncStatus === 'pending' ? 'Save now' : syncStatus === 'syncing' || syncStatus === 'loading' ? 'Syncing' : syncStatus === 'error' ? 'Retry save' : 'Cloud sync';
+  const syncTitle = syncStatus === 'error'
+    ? `Cloud sync issue: ${syncMessage || 'Click to retry.'}`
+    : syncStatus === 'pending'
+      ? syncMessage || 'Click to save pending workspace changes to your account.'
+      : syncStatus === 'synced' && syncLastSyncedAt
+        ? `Cloud workspace synced · ${new Date(syncLastSyncedAt).toLocaleTimeString()}`
+        : 'FOLIO workspace cloud sync';
 
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -157,6 +174,26 @@ export const TopBar: React.FC = () => {
 
       {/* Right actions */}
       <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
+        {session && !demoMode && (
+          <button
+            type="button"
+            aria-live="polite"
+            aria-label={syncLabel}
+            title={syncTitle}
+            onClick={() => (syncStatus === 'pending' || syncStatus === 'error') && saveWorkspaceNow()}
+            disabled={syncStatus === 'syncing' || syncStatus === 'loading'}
+            className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[10px] disabled:cursor-default ${syncStatus === 'error' ? 'border-danger/30 text-danger' : syncStatus === 'pending' ? 'border-brass/30 text-brass hover:bg-brass-soft/30' : syncStatus === 'synced' ? 'border-sage/25 text-sage' : 'border-line text-ink-muted'}`}
+          >
+            {syncStatus === 'error'
+              ? <CloudOff className="w-3.5 h-3.5" />
+              : syncStatus === 'pending'
+                ? <Save className="w-3.5 h-3.5" />
+                : syncStatus === 'syncing' || syncStatus === 'loading'
+                  ? <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  : <Cloud className="w-3.5 h-3.5" />}
+            <span className="hidden 2xl:inline">{syncLabel}</span>
+          </button>
+        )}
         {/* Active Role Persona Switcher */}
         <div className="relative">
           <button

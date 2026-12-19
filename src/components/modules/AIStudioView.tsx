@@ -34,6 +34,11 @@ const QUICK_PROMPTS: Record<AIPersonaRole, string[]> = {
     'Compose a print-ready, text-free oil-painted portrait prompt for the POV character.',
     'Outline a chapter-opener ornament plate and twilight color key for the illustrator.',
   ],
+  researcher: [
+    'Research real-world grounding for my current setting and list authentic period details with sources.',
+    'Build an authenticity brief: geography, material culture, trade, and common misconceptions for my world.',
+    'Suggest three historically resonant conflicts my plot could draw on, each tied to a real source.',
+  ],
   publicist: [
     'Polish the back-cover blurb with sharper stakes and an unforgettable closing line.',
     'Draft three high-hook loglines and comp-title pitches for literary agents.',

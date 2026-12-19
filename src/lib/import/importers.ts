@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { parsePdfFile } from './pdf';
 import {
   ArcReviewer,
   BookProject,
@@ -395,7 +396,7 @@ async function parseEpubBuffer(buf: ArrayBuffer, filename: string): Promise<Pars
 }
 
 /**
- * Main manuscript importer: supports .docx, .epub, .md, .txt, .html
+ * Main manuscript importer: supports .docx, .epub, .pdf, .md, .txt, .html
  */
 export async function parseManuscriptFile(file: File): Promise<ParsedManuscript> {
   const ext = (file.name.split('.').pop() || '').toLowerCase();
@@ -404,6 +405,21 @@ export async function parseManuscriptFile(file: File): Promise<ParsedManuscript>
   }
   if (ext === 'epub') {
     return parseEpubBuffer(await file.arrayBuffer(), file.name);
+  }
+  if (ext === 'pdf') {
+    const parsed = await parsePdfFile(file);
+    const chapters: ImportedChapterDraft[] = parsed.chapters.map((chapter) => ({
+      title: chapter.title,
+      content: chapter.content,
+      wordCount: countWords(chapter.content),
+    }));
+    return {
+      title: parsed.title || cleanTitleFromFilename(file.name),
+      author: parsed.author || 'Author',
+      format: 'PDF',
+      chapters,
+      totalWords: chapters.reduce((acc, c) => acc + c.wordCount, 0),
+    };
   }
   const text = await file.text();
   if (ext === 'html' || ext === 'htm') {

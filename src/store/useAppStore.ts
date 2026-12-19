@@ -14,6 +14,7 @@ import {
   EditorialComment,
   EditorPreferences,
   NavModule,
+  OutsourcedItem,
   PipelineTask,
   PlotTimelineEvent,
   PublishingChecklistItem,
@@ -23,22 +24,32 @@ import {
   StoryFramework,
   TeamRole,
   TrackedSuggestion,
+  WritingActivityDay,
 } from '../types';
 import { SEED_BOOK_ID, SEED_BOOKS, countWords, createFrameworkBeats } from '../data/seedData';
 import { STUDIO_ASSETS } from '../data/embeddedAssets';
 import { hydrateBook, joinScenesToContent, replaceTextInChapter, SCENE_LABEL_COLORS } from '../lib/scenes';
 import type { ImportedChapterDraft } from '../lib/import/importers';
 
-const STORAGE_KEY = 'folio_publishing_suite_v1';
+export const APP_STORAGE_KEY = 'folio_publishing_suite_v1';
+const STORAGE_KEY = APP_STORAGE_KEY;
 
 function uid(prefix = 'id'): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function localDayKey(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 const DEFAULT_AI_SETTINGS: AIProviderSettings = {
   activeProvider: 'openai',
   dossierProvider: 'openai',
   imageProvider: 'openai',
+  outsourceUseGemini: true,
   openaiKey: '',
   openaiModel: 'gpt-4o-mini',
   openaiDossierModel: 'gpt-4o',
@@ -57,6 +68,7 @@ const DEFAULT_AI_SETTINGS: AIProviderSettings = {
     dialogue_coach: 'openai',
     continuity: 'openai',
     art_director: 'openai',
+    researcher: 'openai',
     publicist: 'openai',
   },
   temperature: 0.72,
@@ -83,7 +95,7 @@ const DEFAULT_EDITOR_PREFS: EditorPreferences = {
   spellcheckHighlight: true,
   mentionHighlight: true,
   dailyWordGoal: 1500,
-  wordsWrittenToday: 1120,
+  wordsWrittenToday: 0,
   sessionTargetWords: 1000,
   sessionStartedWords: 0,
   sessionStartedAt: new Date().toISOString(),
@@ -106,6 +118,16 @@ function loadInitialPersisted(): Partial<AppState> {
           parsed.aiSettings.geminiImageModel = 'gemini-nano-banana-3';
         }
       }
+      const writingActivity = parsed.writingActivity && typeof parsed.writingActivity === 'object' ? parsed.writingActivity : {};
+      const todayActivity = writingActivity[localDayKey()] || { wordsAdded: 0, wordsRemoved: 0, edits: 0 };
+      parsed.writingActivity = writingActivity;
+      // Replace any historical demo/session counter with actual saved writing activity.
+      parsed.editorPrefs = {
+        ...(parsed.editorPrefs || {}),
+        ...DEFAULT_EDITOR_PREFS,
+        ...(parsed.editorPrefs || {}),
+        wordsWrittenToday: Number(todayActivity.wordsAdded) || 0,
+      };
       return parsed;
     }
   } catch {
@@ -135,6 +157,8 @@ interface AppActions {
   importChapters: (drafts: ImportedChapterDraft[], mode: 'append' | 'replace_active') => void;
   importCharacters: (items: Character[]) => void;
   importCodexEntries: (items: Array<Omit<CodexEntry, 'id'>>) => void;
+  addOutsourcedItems: (items: OutsourcedItem[]) => void;
+  updateOutsourcedItem: (id: string, patch: Partial<OutsourcedItem>) => void;
   importPipelineTasks: (items: Array<Omit<PipelineTask, 'id'>>) => void;
   importArcReviewers: (items: Array<Omit<ArcReviewer, 'id'>>) => void;
   importBeats: (items: Array<Omit<StoryBeat, 'id'>>) => void;
@@ -208,6 +232,7 @@ interface AppActions {
   updateRoleRouting: (role: AIPersonaRole, provider: AIProviderSettings['activeProvider']) => void;
   updateEcosystem: (patch: Partial<EcosystemSettings>) => void;
   updateEditorPrefs: (patch: Partial<EditorPreferences>) => void;
+  recordWritingActivity: (wordDelta: number, bookId: string) => void;
   resetSessionGoal: () => void;
 }
 
@@ -218,7 +243,7 @@ const initialActiveBook = initialBooks.find((b) => b.id === persisted.activeBook
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
-function persistSnapshot(state: AppState) {
+export function persistAppSnapshot(state: AppState) {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try {
@@ -226,6 +251,7 @@ function persistSnapshot(state: AppState) {
         theme: state.theme,
         activeRole: state.activeRole,
         books: state.books,
+        deletedBookTombstones: state.deletedBookTombstones,
         activeBookId: state.activeBookId,
         activeChapterId: state.activeChapterId,
         activeSceneId: state.activeSceneId,
@@ -235,6 +261,7 @@ function persistSnapshot(state: AppState) {
         aiSettings: state.aiSettings,
         ecosystem: state.ecosystem,
         editorPrefs: state.editorPrefs,
+        writingActivity: state.writingActivity,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -251,7 +278,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
         b.id === state.activeBookId ? { ...updater(b), updatedAt: now } : b
       );
       const next = { ...state, books, lastSavedAt: now };
-      persistSnapshot(next);
+      persistAppSnapshot(next);
       return { books, lastSavedAt: now };
     });
   };
@@ -264,6 +291,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     focusMode: false,
     activeRole: persisted.activeRole || 'author',
     books: initialBooks,
+    deletedBookTombstones: persisted.deletedBookTombstones || {},
     activeBookId: initialActiveBook.id,
     activeChapterId: persisted.activeChapterId || initialActiveBook.chapters[0]?.id || '',
     activeSceneId: persisted.activeSceneId || initialActiveBook.chapters[0]?.scenes?.[0]?.id || '',
@@ -271,15 +299,23 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     activeCodexId: persisted.activeCodexId || initialActiveBook.codex[0]?.id || '',
     lastSavedAt: new Date().toISOString(),
     ignoredProofIssueIds: persisted.ignoredProofIssueIds || [],
-    aiSettings: { ...DEFAULT_AI_SETTINGS, ...(persisted.aiSettings || {}) },
+    aiSettings: {
+      ...DEFAULT_AI_SETTINGS,
+      ...(persisted.aiSettings || {}),
+      roleRouting: {
+        ...DEFAULT_AI_SETTINGS.roleRouting,
+        ...((persisted.aiSettings || {}).roleRouting || {}),
+      },
+    },
     ecosystem: { ...DEFAULT_ECOSYSTEM, ...(persisted.ecosystem || {}) },
-    editorPrefs: { ...DEFAULT_EDITOR_PREFS, ...(persisted.editorPrefs || {}) },
+    editorPrefs: { ...DEFAULT_EDITOR_PREFS, ...(persisted.editorPrefs || {}), wordsWrittenToday: Number(persisted.writingActivity?.[localDayKey()]?.wordsAdded) || 0 },
+    writingActivity: (persisted.writingActivity as Record<string, WritingActivityDay>) || {},
     toastQueue: [],
 
     setTheme: (theme) => {
       document.documentElement.classList.toggle('dark', theme === 'dark');
       set((s) => {
-        persistSnapshot({ ...s, theme });
+        persistAppSnapshot({ ...s, theme });
         return { theme };
       });
     },
@@ -293,7 +329,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     toggleFocusMode: () => set((s) => ({ focusMode: !s.focusMode })),
     setActiveRole: (activeRole) => {
       set((s) => {
-        persistSnapshot({ ...s, activeRole });
+        persistAppSnapshot({ ...s, activeRole });
         return { activeRole };
       });
     },
@@ -315,7 +351,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
           activeCharacterId: target.characters[0]?.id || '',
           activeCodexId: target.codex[0]?.id || '',
         };
-        persistSnapshot(next);
+        persistAppSnapshot(next);
         return next;
       });
     },
@@ -349,7 +385,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
             tensionScore: 4,
             synopsis: 'Begin establishing your protagonist’s ordinary world and inciting disruption.',
             notes: '',
-            content: 'Begin drafting your story here…',
+            content: '',
             characterIds: [],
             codexIds: [],
             snapshots: [],
@@ -405,7 +441,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
           activeCodexId: '',
           activeNav: 'manuscript' as NavModule,
         };
-        persistSnapshot(next);
+        persistAppSnapshot(next);
         return next;
       });
       get().pushToast(`Created "${newBook.title}"`, 'success');
@@ -432,7 +468,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
           };
         });
         const next = { ...s, books: nextBooks, lastSavedAt: new Date().toISOString() };
-        persistSnapshot(next);
+        persistAppSnapshot(next);
         return next;
       });
     },
@@ -466,7 +502,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
           activeCodexId: cloned.codex[0]?.id || '',
           lastSavedAt: now,
         };
-        persistSnapshot(next);
+        persistAppSnapshot(next);
         return next;
       });
       get().pushToast(`Duplicated "${source.title}".`, 'success');
@@ -485,6 +521,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
         const next = {
           ...s,
           books: remaining,
+          deletedBookTombstones: { ...s.deletedBookTombstones, [bookId]: new Date().toISOString() },
           activeBookId: nextActive.id,
           activeChapterId: nextActive.chapters[0]?.id || '',
           activeSceneId: nextActive.chapters[0]?.scenes?.[0]?.id || '',
@@ -492,7 +529,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
           activeCodexId: nextActive.codex[0]?.id || '',
           lastSavedAt: new Date().toISOString(),
         };
-        persistSnapshot(next);
+        persistAppSnapshot(next);
         return next;
       });
       get().pushToast(`Deleted "${removed?.title || 'portfolio'}".`, 'info');
@@ -514,7 +551,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
           activeCharacterId: imported.characters[0]?.id || '',
           activeCodexId: imported.codex[0]?.id || '',
         };
-        persistSnapshot(next);
+        persistAppSnapshot(next);
         return next;
       });
       get().pushToast(`Imported "${imported.title}"`, 'success');
@@ -642,6 +679,19 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
       get().pushToast(`Imported ${stamped.length} codex entr${stamped.length === 1 ? 'y' : 'ies'}.`, 'success');
     },
 
+    addOutsourcedItems: (items) => {
+      if (!items.length) return;
+      updateActiveBook((b) => ({ ...b, outsourcedItems: [...(b.outsourcedItems || []), ...items] }));
+      get().pushToast(`${items.length} outsourced item${items.length === 1 ? '' : 's'} added to the review queue.`, 'success');
+    },
+
+    updateOutsourcedItem: (id, patch) => {
+      updateActiveBook((b) => ({
+        ...b,
+        outsourcedItems: (b.outsourcedItems || []).map((it) => (it.id === id ? { ...it, ...patch } : it)),
+      }));
+    },
+
     importPipelineTasks: (items) => {
       if (!items.length) return;
       const stamped = items.map((t) => ({ ...t, id: uid('tk') }));
@@ -683,6 +733,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
       const book = books[0];
       set({
         books,
+        deletedBookTombstones: {},
         activeBookId: SEED_BOOK_ID,
         activeChapterId: book.chapters[0].id,
         activeSceneId: book.chapters[0].scenes?.[0]?.id || '',
@@ -758,27 +809,15 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     updateChapter: (chapterId, patch) => {
       const book = get().books.find((b) => b.id === get().activeBookId);
       const prev = book?.chapters.find((c) => c.id === chapterId);
-      let delta = 0;
-      if (prev && typeof patch.content === 'string') {
-        delta = countWords(patch.content) - countWords(prev.content);
-      }
+      const contentChanged = Boolean(prev && typeof patch.content === 'string' && patch.content !== prev.content);
+      const delta = contentChanged ? countWords(patch.content!) - countWords(prev!.content) : 0;
       updateActiveBook((b) => ({
         ...b,
         chapters: b.chapters.map((c) =>
           c.id === chapterId ? { ...c, ...patch, updatedAt: new Date().toISOString() } : c
         ),
-        velocity:
-          delta > 0
-            ? b.velocity.map((v, idx) =>
-                idx === b.velocity.length - 1 ? { ...v, words: Math.max(0, v.words + delta) } : v
-              )
-            : b.velocity,
       }));
-      if (delta > 0) {
-        set((s) => ({
-          editorPrefs: { ...s.editorPrefs, wordsWrittenToday: s.editorPrefs.wordsWrittenToday + delta },
-        }));
-      }
+      if (contentChanged) get().recordWritingActivity(delta, book?.id || '');
     },
 
     deleteChapter: (chapterId) => {
@@ -856,10 +895,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
       const book = get().books.find((b) => b.id === get().activeBookId);
       const ch = book?.chapters.find((c) => c.id === chapterId);
       const prevScene = ch?.scenes?.find((s) => s.id === sceneId);
-      let delta = 0;
-      if (prevScene && typeof patch.content === 'string') {
-        delta = countWords(patch.content) - countWords(prevScene.content);
-      }
+      const contentChanged = Boolean(prevScene && typeof patch.content === 'string' && patch.content !== prevScene.content);
+      const delta = contentChanged ? countWords(patch.content!) - countWords(prevScene!.content) : 0;
       updateActiveBook((b) => ({
         ...b,
         chapters: b.chapters.map((c) => {
@@ -869,18 +906,8 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
           );
           return { ...c, scenes, content: joinScenesToContent(scenes), updatedAt: new Date().toISOString() };
         }),
-        velocity:
-          delta > 0
-            ? b.velocity.map((v, idx) =>
-                idx === b.velocity.length - 1 ? { ...v, words: Math.max(0, v.words + delta) } : v
-              )
-            : b.velocity,
       }));
-      if (delta > 0) {
-        set((s) => ({
-          editorPrefs: { ...s.editorPrefs, wordsWrittenToday: s.editorPrefs.wordsWrittenToday + delta },
-        }));
-      }
+      if (contentChanged) get().recordWritingActivity(delta, book?.id || '');
     },
 
     deleteScene: (chapterId, sceneId) => {
@@ -1346,7 +1373,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     ignoreProofIssue: (issueId) => {
       set((s) => {
         const next = { ...s, ignoredProofIssueIds: [...s.ignoredProofIssueIds, issueId] };
-        persistSnapshot(next);
+        persistAppSnapshot(next);
         return { ignoredProofIssueIds: next.ignoredProofIssueIds };
       });
     },
@@ -1354,7 +1381,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     clearIgnoredProofIssues: () => {
       set((s) => {
         const next = { ...s, ignoredProofIssueIds: [] };
-        persistSnapshot(next);
+        persistAppSnapshot(next);
         return { ignoredProofIssueIds: [] };
       });
     },
@@ -1369,7 +1396,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     updateAISettings: (patch) => {
       set((s) => {
         const aiSettings = { ...s.aiSettings, ...patch };
-        persistSnapshot({ ...s, aiSettings });
+        persistAppSnapshot({ ...s, aiSettings });
         return { aiSettings };
       });
     },
@@ -1377,7 +1404,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     updateRoleRouting: (role, provider) => {
       set((s) => {
         const aiSettings = { ...s.aiSettings, roleRouting: { ...s.aiSettings.roleRouting, [role]: provider } };
-        persistSnapshot({ ...s, aiSettings });
+        persistAppSnapshot({ ...s, aiSettings });
         return { aiSettings };
       });
     },
@@ -1385,16 +1412,40 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
     updateEcosystem: (patch) => {
       set((s) => {
         const ecosystem = { ...s.ecosystem, ...patch };
-        persistSnapshot({ ...s, ecosystem });
+        persistAppSnapshot({ ...s, ecosystem });
         return { ecosystem };
       });
     },
 
     updateEditorPrefs: (patch) => {
       set((s) => {
-        const editorPrefs = { ...s.editorPrefs, ...patch };
-        persistSnapshot({ ...s, editorPrefs });
+        const editorPrefs = { ...s.editorPrefs, ...patch, wordsWrittenToday: Number(s.writingActivity[localDayKey()]?.wordsAdded) || 0 };
+        persistAppSnapshot({ ...s, editorPrefs });
         return { editorPrefs };
+      });
+    },
+
+    recordWritingActivity: (wordDelta, bookId) => {
+      // The bundled Glass Meridian starter is demo material, not an author's personal writing signal.
+      if (!bookId || bookId === SEED_BOOK_ID) return;
+      const today = localDayKey();
+      set((s) => {
+        const existing = s.writingActivity[today] || { wordsAdded: 0, wordsRemoved: 0, edits: 0 };
+        const entry: WritingActivityDay = {
+          wordsAdded: existing.wordsAdded + Math.max(0, wordDelta),
+          wordsRemoved: existing.wordsRemoved + Math.max(0, -wordDelta),
+          edits: existing.edits + 1,
+        };
+        const writingActivity = { ...s.writingActivity, [today]: entry };
+        // Keep a rolling 90-day activity window; do not retain stale demo chart points.
+        const cutoff = new Date();
+        cutoff.setDate(cutoff.getDate() - 90);
+        const cutoffKey = localDayKey(cutoff);
+        Object.keys(writingActivity).forEach((day) => { if (day < cutoffKey) delete writingActivity[day]; });
+        const editorPrefs = { ...s.editorPrefs, wordsWrittenToday: entry.wordsAdded };
+        const next = { ...s, writingActivity, editorPrefs };
+        persistAppSnapshot(next);
+        return { writingActivity, editorPrefs };
       });
     },
 
@@ -1402,16 +1453,104 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
       set((s) => {
         const editorPrefs = {
           ...s.editorPrefs,
-          wordsWrittenToday: 0,
+          wordsWrittenToday: Number(s.writingActivity[localDayKey()]?.wordsAdded) || 0,
           sessionStartedAt: new Date().toISOString(),
         };
-        persistSnapshot({ ...s, editorPrefs });
+        persistAppSnapshot({ ...s, editorPrefs });
         return { editorPrefs };
       });
-      get().pushToast('Writing session counter reset.', 'info');
+      get().pushToast('Session baseline reset; daily analytics history is retained.', 'info');
     },
   };
 });
+
+export type PersistedAppSnapshot = Pick<
+  AppState,
+  | 'theme'
+  | 'activeRole'
+  | 'books'
+  | 'deletedBookTombstones'
+  | 'activeBookId'
+  | 'activeChapterId'
+  | 'activeSceneId'
+  | 'activeCharacterId'
+  | 'activeCodexId'
+  | 'ignoredProofIssueIds'
+  | 'aiSettings'
+  | 'ecosystem'
+  | 'editorPrefs'
+  | 'writingActivity'
+>;
+
+export function getAppDataSnapshot(): PersistedAppSnapshot {
+  const state = useAppStore.getState();
+  return {
+    theme: state.theme,
+    activeRole: state.activeRole,
+    books: state.books,
+    deletedBookTombstones: state.deletedBookTombstones,
+    activeBookId: state.activeBookId,
+    activeChapterId: state.activeChapterId,
+    activeSceneId: state.activeSceneId,
+    activeCharacterId: state.activeCharacterId,
+    activeCodexId: state.activeCodexId,
+    ignoredProofIssueIds: state.ignoredProofIssueIds,
+    aiSettings: state.aiSettings,
+    ecosystem: state.ecosystem,
+    editorPrefs: state.editorPrefs,
+    writingActivity: state.writingActivity,
+  };
+}
+
+export function hasSavedLocalAppData(): boolean {
+  try {
+    return Boolean(localStorage.getItem(APP_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
+/** Apply a cloud snapshot without syncing local device secrets between accounts/devices. */
+export function applySyncedAppSnapshot(snapshot: Partial<PersistedAppSnapshot>): void {
+  const current = useAppStore.getState();
+  const books = Array.isArray(snapshot.books) ? snapshot.books.map(hydrateBook) : current.books;
+  const activeBookId = books.some((book) => book.id === snapshot.activeBookId)
+    ? snapshot.activeBookId!
+    : books[0]?.id || current.activeBookId;
+  const activeBook = books.find((book) => book.id === activeBookId) || books[0];
+  const aiSettings = {
+    ...current.aiSettings,
+    ...(snapshot.aiSettings || {}),
+    // BYOK credentials remain local to each browser; never hydrate them from cloud state.
+    openaiKey: current.aiSettings.openaiKey,
+    anthropicKey: current.aiSettings.anthropicKey,
+    geminiKey: current.aiSettings.geminiKey,
+  };
+  const ecosystem = {
+    ...current.ecosystem,
+    ...(snapshot.ecosystem || {}),
+    supabaseAnonKey: current.ecosystem.supabaseAnonKey,
+    linearApiKey: current.ecosystem.linearApiKey,
+  };
+  useAppStore.setState({
+    theme: snapshot.theme || current.theme,
+    activeRole: snapshot.activeRole || current.activeRole,
+    books,
+    deletedBookTombstones: snapshot.deletedBookTombstones || {},
+    activeBookId,
+    activeChapterId: snapshot.activeChapterId || activeBook?.chapters[0]?.id || '',
+    activeSceneId: snapshot.activeSceneId || activeBook?.chapters[0]?.scenes?.[0]?.id || '',
+    activeCharacterId: snapshot.activeCharacterId || activeBook?.characters[0]?.id || '',
+    activeCodexId: snapshot.activeCodexId || activeBook?.codex[0]?.id || '',
+    ignoredProofIssueIds: snapshot.ignoredProofIssueIds || [],
+    aiSettings,
+    ecosystem,
+    editorPrefs: { ...current.editorPrefs, ...(snapshot.editorPrefs || {}) },
+    writingActivity: snapshot.writingActivity || current.writingActivity,
+    lastSavedAt: new Date().toISOString(),
+  });
+  persistAppSnapshot(useAppStore.getState());
+}
 
 export function useActiveBook(): BookProject {
   const books = useAppStore((s) => s.books);

@@ -38,6 +38,13 @@ export const AI_PERSONA_META: Record<AIPersonaRole, { label: string; badge: stri
     description: 'Drafts painter-ready portrait prompts, lighting notes, costume silhouettes, and cover concepts.',
     systemPrompt: 'You are a book-jacket and character-bible art director. Craft vivid, text-free visual generation prompts, lighting cues, and palette notes.',
   },
+  researcher: {
+    label: 'Research & Worldbuilding Agent',
+    badge: 'Research',
+    description: 'Investigates real-world grounding for plot points — history, places, cultures, trade — and briefs the studio with cited findings.',
+    systemPrompt:
+      'You are a meticulous literary research agent and worldbuilding authority. You ground fiction in verifiable real-world detail — history, geography, material culture, language, trade, and daily life — and you always distinguish sourced fact from deliberate invention. When synthesizing research, tie each key fact to its source, surface authentic period texture and common misconceptions, and note where the story intentionally departs from reality.',
+  },
   publicist: {
     label: 'Blurb & Launch Strategist',
     badge: 'Market',
@@ -99,6 +106,9 @@ function smartOfflineResponse(
       const focus = activeChars[0] || book.characters[0];
       return `### Visual Art Direction & Portrait Prompt\n\n**Subject**: ${focus?.name || 'Lead Character'} — *${focus?.tagline || book.title}*\n**Recommended Palette**: ${(focus?.palette || ['#1E2C38', '#C9A25B', '#9A342D']).join(' · ')}\n**Master Image Prompt (Text-Free, Print-Ready)**\n> ${focus?.visualSpecs.aiImagePrompt || 'Atmospheric literary oil painting, warm harbor lamplight against deep slate twilight, fine canvas brushwork, editorial book jacket realism, no text, no watermark.'}\n\n**Jacket & Spot-Illustration Notes**\n- Keep a **2:3 vertical crop** with clean breathing room in the upper third for gold foil serif display title.\n- Repeat signature prop motifs (${focus?.visualReferences.map((r) => r.label).join(', ') || 'compass, astrolabe, seal'}) across chapter-head ornamental plates.`;
     }
+
+    case 'researcher':
+      return `### Research & Worldbuilding Brief · ${book.title}\n\n**Suggested Real-World Anchors**\n- Map the book's core dramatic engine (“${book.metadata.logline || book.title}”) onto a concrete period or place, then research its daily material culture: food, light, transport, money, clothing.\n- Pull 2–3 primary or institutional sources (archives, museum collections, academic summaries) for each factual claim you plan to state as real.\n\n**Authenticity Checklist**\n1. Verify dates, place names, and terminology before they reach prose.\n2. Separate *sourced fact* from *deliberate invention* in your codex research notes.\n3. Watch for common misconceptions of the era — they are useful only when the story knows it is bending history.\n\n**Grounding the Cast**\nCharacters: ${book.characters.map((c) => c.name).slice(0, 6).join(', ') || 'none yet'} — tie each occupation and origin to researched practice rather than genre shorthand.\n\n*(Offline Studio Note: connect an OpenAI, Anthropic, Gemini, or Ollama agent in Settings → AI Hub — or use Outsource Plot Points on a Global book — for live, source-cited research.)*`;
 
     case 'publicist':
       return `### Commercial Pitch & Back-Cover Copy Suite\n\n**One-Line Hook (Logline)**\n${book.metadata.logline}\n\n**Retail Blurb Polish**\n${book.metadata.backCoverBlurb}\n\n**Suggested Comp Positioning**\n${book.metadata.compTitles.map((c) => `- ${c}`).join('\n')}\n\n**Target BISAC & Keywords**\n- Primary: ${book.metadata.bisacCodes[0] || 'Fiction / Literary'}\n- Discovery Tags: ${book.metadata.keywords.slice(0, 5).join(', ')}`;

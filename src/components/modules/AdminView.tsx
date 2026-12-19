@@ -176,6 +176,7 @@ export const AdminView: React.FC = () => {
         announcement_text: draft.announcement_text,
         announcement_tone: draft.announcement_tone,
         default_signup_role: draft.default_signup_role,
+        workspace_save_default: draft.workspace_save_default,
         default_ai_provider: draft.default_ai_provider,
         enabled_ai_providers: draft.enabled_ai_providers,
         enabled_image_models: draft.enabled_image_models,
@@ -666,6 +667,21 @@ export const AdminView: React.FC = () => {
                 <option value="reviewer">Reviewer</option>
                 <option value="reader">Reader</option>
               </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-ink-secondary mb-1">Default cloud workspace save timing</label>
+              <select
+                value={draft.workspace_save_default}
+                onChange={(e) => setDraft({ ...draft, workspace_save_default: e.target.value as SystemSettings['workspace_save_default'] })}
+                className="w-full px-3 py-2 rounded-xl bg-canvas border border-line text-sm text-ink"
+              >
+                <option value="immediate">Automatically after a short pause</option>
+                <option value="1m">Every 1 minute</option>
+                <option value="5m">Every 5 minutes</option>
+                <option value="15m">Every 15 minutes</option>
+                <option value="manual">Manual save only</option>
+              </select>
+              <p className="text-[10px] text-ink-muted mt-1">Users may override this default in their workspace settings.</p>
             </div>
             <label className="flex items-start justify-between gap-4 p-3 rounded-xl bg-subtle/60 border border-line cursor-pointer">
               <div>
