@@ -28,7 +28,7 @@ import {
 } from '../types';
 import { SEED_BOOK_ID, SEED_BOOKS, countWords, createFrameworkBeats } from '../data/seedData';
 import { STUDIO_ASSETS } from '../data/embeddedAssets';
-import { hydrateBook, joinScenesToContent, replaceTextInChapter, SCENE_LABEL_COLORS } from '../lib/scenes';
+import { hydrateBook, joinScenesToContent, replaceTextInChapter, SCENE_LABEL_COLORS, splitChapterIntoInitialScenes } from '../lib/scenes';
 import type { ImportedChapterDraft } from '../lib/import/importers';
 
 export const APP_STORAGE_KEY = 'folio_publishing_suite_v1';
@@ -43,6 +43,15 @@ function localDayKey(date = new Date()): string {
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+function syncScenesWithChapterContent(chapter: Chapter, content: string): Scene[] {
+  const generated = splitChapterIntoInitialScenes({ ...chapter, content, scenes: undefined });
+  const existing = chapter.scenes || [];
+  const updatedAt = new Date().toISOString();
+  return generated.map((scene, index) => existing[index]
+    ? { ...existing[index], content: scene.content, updatedAt }
+    : scene);
 }
 
 const DEFAULT_AI_SETTINGS: AIProviderSettings = {
@@ -821,9 +830,16 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
       const delta = contentChanged ? countWords(patch.content!) - countWords(prev!.content) : 0;
       updateActiveBook((b) => ({
         ...b,
-        chapters: b.chapters.map((c) =>
-          c.id === chapterId ? { ...c, ...patch, updatedAt: new Date().toISOString() } : c
-        ),
+        chapters: b.chapters.map((c) => {
+          if (c.id !== chapterId) return c;
+          const updated: Chapter = { ...c, ...patch, updatedAt: new Date().toISOString() };
+          if (typeof patch.content === 'string' && patch.scenes === undefined) {
+            updated.scenes = syncScenesWithChapterContent(c, patch.content);
+          } else if (patch.scenes && patch.content === undefined) {
+            updated.content = joinScenesToContent(patch.scenes);
+          }
+          return updated;
+        }),
       }));
       if (contentChanged) get().recordWritingActivity(delta, book?.id || '');
     },
