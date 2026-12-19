@@ -163,6 +163,47 @@ export const AdminView: React.FC = () => {
     );
   }
 
+  const handleMaintenanceModeChange = async (maintenanceMode: boolean) => {
+    const previousMaintenanceMode = draft.maintenance_mode;
+    setDraft((current) => ({ ...current, maintenance_mode: maintenanceMode }));
+    setSavingSettings(true);
+    try {
+      const result = await adminApi.updateSettings({
+        maintenance_mode: maintenanceMode,
+        maintenance_message: draft.maintenance_message,
+      });
+      if (!result.settings || result.settings.maintenance_mode !== maintenanceMode) {
+        throw new Error('The server did not confirm the maintenance mode change.');
+      }
+
+      const persisted: SystemSettings = {
+        ...DEFAULT_SYSTEM_SETTINGS,
+        ...result.settings,
+        feature_flags: {
+          ...DEFAULT_SYSTEM_SETTINGS.feature_flags,
+          ...(result.settings.feature_flags || {}),
+        },
+      };
+      setSystemConfigLocal(persisted);
+      setDraft((current) => ({
+        ...current,
+        maintenance_mode: persisted.maintenance_mode,
+        maintenance_message: persisted.maintenance_message,
+      }));
+      pushToast(
+        maintenanceMode
+          ? 'Maintenance mode is active and will remain on until an administrator turns it off.'
+          : 'Maintenance mode has been turned off.',
+        'success',
+      );
+    } catch (e) {
+      setDraft((current) => ({ ...current, maintenance_mode: previousMaintenanceMode }));
+      pushToast(e instanceof Error ? e.message : 'Could not save maintenance mode.', 'error');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   const handleSaveSettings = async () => {
     setSavingSettings(true);
     try {
@@ -717,13 +758,14 @@ export const AdminView: React.FC = () => {
             <label className="flex items-start justify-between gap-4 p-3 rounded-xl bg-danger-soft/50 border border-danger/25 cursor-pointer">
               <div>
                 <div className="text-xs font-semibold text-ink">Maintenance Mode</div>
-                <div className="text-[11px] text-ink-muted">Locks out non-admin users and hides Demo Preview. Admins stay signed in.</div>
+                <div className="text-[11px] text-ink-muted">Saves immediately, locks out non-admin users, and stays on until an admin turns it off. Admins stay signed in.</div>
               </div>
               <input
                 type="checkbox"
                 checked={draft.maintenance_mode}
-                onChange={(e) => setDraft({ ...draft, maintenance_mode: e.target.checked })}
-                className="w-4 h-4 accent-accent mt-0.5"
+                onChange={(e) => void handleMaintenanceModeChange(e.target.checked)}
+                disabled={savingSettings}
+                className="w-4 h-4 accent-accent mt-0.5 disabled:opacity-50"
               />
             </label>
             <div>
