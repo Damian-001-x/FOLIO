@@ -1,17 +1,23 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
   Bot,
+  Check,
   CheckCircle2,
   CircleAlert,
+  ClipboardCheck,
+  Clock3,
   LoaderCircle,
   Pause,
   Play,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Sparkles,
   Target,
+  Wand2,
+  X,
 } from 'lucide-react';
 import { useActiveBook, useAppStore } from '../../store/useAppStore';
 import { runAITask } from '../../lib/ai/aiEngine';
@@ -40,6 +46,91 @@ interface AuthorPlan {
   requiredInput?: string[];
   chapters?: AuthorPlanChapter[];
   nextDirective?: string;
+}
+
+type AuthorCheckStatus = 'on_track' | 'needs_attention' | 'blocked';
+type AuthorActionState = 'open' | 'done' | 'dismissed';
+
+interface AuthorCheck {
+  id: string;
+  label: string;
+  status: AuthorCheckStatus;
+  detail: string;
+}
+
+interface AuthorSuggestedAction {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  priority: 'high' | 'medium' | 'low';
+  chapterNumber?: number;
+  state: AuthorActionState;
+}
+
+interface AuthorAudit {
+  status: AuthorCheckStatus;
+  summary: string;
+  checks: AuthorCheck[];
+  actions: AuthorSuggestedAction[];
+  checkedAt: string;
+}
+
+interface CorrectionPreview {
+  chapterId: string;
+  actionId?: string;
+  instruction: string;
+  original: string;
+  revised: string;
+  provider: AIProvider;
+  model: string;
+}
+
+const AUDIT_STORAGE_KEY = 'folio_ai_author_audits_v1';
+
+function loadAudits(): Record<string, AuthorAudit> {
+  try {
+    const raw = localStorage.getItem(AUDIT_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeAudit(raw: any, chapterNumbers: Set<number>): Omit<AuthorAudit, 'checkedAt'> {
+  const allowedStatuses: AuthorCheckStatus[] = ['on_track', 'needs_attention', 'blocked'];
+  const status: AuthorCheckStatus = allowedStatuses.includes(raw?.status) ? raw.status : 'needs_attention';
+  const checks: AuthorCheck[] = Array.isArray(raw?.checks)
+    ? raw.checks.slice(0, 12).map((check: any, index: number) => ({
+      id: String(check.id || `check-${index + 1}`),
+      label: String(check.label || 'Story check'),
+      status: allowedStatuses.includes(check.status) ? check.status : 'needs_attention',
+      detail: String(check.detail || ''),
+    }))
+    : [];
+  const actions: AuthorSuggestedAction[] = Array.isArray(raw?.actions)
+    ? raw.actions.slice(0, 12).map((action: any, index: number) => {
+      const chapterNumber = Number(action.chapterNumber);
+      return {
+        id: String(action.id || `action-${Date.now()}-${index}`),
+        title: String(action.title || 'Review suggested action'),
+        description: String(action.description || ''),
+        category: String(action.category || 'editorial'),
+        priority: action.priority === 'high' || action.priority === 'low' ? action.priority : 'medium',
+        ...(chapterNumbers.has(chapterNumber) ? { chapterNumber } : {}),
+        state: 'open',
+      };
+    })
+    : [];
+  return { status, summary: String(raw?.summary || 'Book health review complete.'), checks, actions };
+}
+
+function checkLabel(status: AuthorCheckStatus) {
+  return status === 'on_track' ? 'On track' : status === 'blocked' ? 'Blocked' : 'Needs attention';
+}
+
+function checkTone(status: AuthorCheckStatus): 'sage' | 'danger' | 'brass' {
+  return status === 'on_track' ? 'sage' : status === 'blocked' ? 'danger' : 'brass';
 }
 
 const DEFAULT_PROFILE: AuthorProfile = { enabled: false, authorized: false, brief: '', chaptersPerPass: 1 };
@@ -75,6 +166,9 @@ export const AIAuthorView: React.FC = () => {
   const createChapter = useAppStore((s) => s.createChapter);
   const updateChapter = useAppStore((s) => s.updateChapter);
   const addAIRun = useAppStore((s) => s.addAIRun);
+  const createSnapshot = useAppStore((s) => s.createSnapshot);
+  const selectChapter = useAppStore((s) => s.selectChapter);
+  const pushToast = useAppStore((s) => s.pushToast);
   const setActiveNav = useAppStore((s) => s.setActiveNav);
   const stopRequested = useRef(false);
 
@@ -85,6 +179,15 @@ export const AIAuthorView: React.FC = () => {
   const [report, setReport] = useState('');
   const [requiredInput, setRequiredInput] = useState<string[]>([]);
   const [lastRunAt, setLastRunAt] = useState('');
+  const [audits, setAudits] = useState<Record<string, AuthorAudit>>(loadAudits);
+  const [auditRunning, setAuditRunning] = useState(false);
+  const [auditError, setAuditError] = useState('');
+  const [selectedActionId, setSelectedActionId] = useState('');
+  const [correctionChapterId, setCorrectionChapterId] = useState(book.chapters[0]?.id || '');
+  const [correctionInstruction, setCorrectionInstruction] = useState('');
+  const [correctionExcerpt, setCorrectionExcerpt] = useState('');
+  const [correctionPreview, setCorrectionPreview] = useState<CorrectionPreview | null>(null);
+  const [correctionRunning, setCorrectionRunning] = useState(false);
 
   const updateProfile = (patch: Partial<AuthorProfile>) => {
     setProfiles((current) => {
@@ -106,6 +209,63 @@ export const AIAuthorView: React.FC = () => {
   const draftedCount = book.chapters.filter((chapter) => countWords(chapter.content) >= Math.max(250, chapter.targetWords * 0.72)).length;
   const targetChapterCount = Math.max(1, Math.ceil(book.targetTotalWords / 3200));
   const localRequirements = getBookRequirements(book, profile.brief);
+  const audit = audits[book.id] || null;
+  const openActions = audit?.actions.filter((action) => action.state === 'open') || [];
+  const selectedAction = audit?.actions.find((action) => action.id === selectedActionId);
+  const correctionComposerOpen = selectedActionId === 'manual' || Boolean(selectedAction);
+  const localChecks: AuthorCheck[] = [
+    {
+      id: 'outline-coverage',
+      label: 'Outline coverage',
+      status: !book.chapters.length || plannedCount < book.chapters.length ? 'needs_attention' : 'on_track',
+      detail: `${plannedCount} of ${book.chapters.length} chapters have a synopsis.`,
+    },
+    {
+      id: 'draft-progress',
+      label: 'Draft progress',
+      status: totalWords >= book.targetTotalWords ? 'on_track' : totalWords > 0 ? 'needs_attention' : 'blocked',
+      detail: `${draftedCount} chapters meet their draft target; ${totalWords.toLocaleString()} words of ${book.targetTotalWords.toLocaleString()}.`,
+    },
+    {
+      id: 'timeline-coverage',
+      label: 'Timeline placement',
+      status: book.chapters.length > 0 && book.chapters.every((chapter) => chapter.timelineLabel && chapter.timelineLabel !== 'Unscheduled') ? 'on_track' : 'needs_attention',
+      detail: `${book.chapters.filter((chapter) => chapter.timelineLabel && chapter.timelineLabel !== 'Unscheduled').length} chapters have a timeline placement.`,
+    },
+    {
+      id: 'cast-grounding',
+      label: 'Cast grounding',
+      status: book.characters.length > 0 ? 'on_track' : 'needs_attention',
+      detail: book.characters.length ? `${book.characters.length} character dossiers are available to ground scenes.` : 'No character dossiers yet; add key cast to help with voice and motivation continuity.',
+    },
+    {
+      id: 'story-threads',
+      label: 'Story threads & beats',
+      status: book.plotThreads.length > 0 || book.storyBeats.length > 0 ? 'on_track' : 'needs_attention',
+      detail: `${book.plotThreads.length} plot threads and ${book.storyBeats.length} story beats recorded.`,
+    },
+  ];
+
+  useEffect(() => {
+    try { localStorage.setItem(AUDIT_STORAGE_KEY, JSON.stringify(audits)); } catch { /* latest audit stays available for this session */ }
+  }, [audits]);
+
+  useEffect(() => {
+    if (!book.chapters.some((chapter) => chapter.id === correctionChapterId)) {
+      setCorrectionChapterId(book.chapters[0]?.id || '');
+    }
+  }, [book.id, book.chapters, correctionChapterId]);
+
+  const updateActionState = (actionId: string, state: AuthorActionState) => {
+    setAudits((current) => {
+      const currentAudit = current[book.id];
+      if (!currentAudit) return current;
+      return {
+        ...current,
+        [book.id]: { ...currentAudit, actions: currentAudit.actions.map((action) => action.id === actionId ? { ...action, state } : action) },
+      };
+    });
+  };
 
   const getLatestBook = () => useAppStore.getState().books.find((item) => item.id === book.id) || book;
 
@@ -228,6 +388,127 @@ export const AIAuthorView: React.FC = () => {
         status: 'outline',
       });
     }
+  };
+
+  const runBookHealthCheck = async () => {
+    if (auditRunning) return;
+    setAuditRunning(true);
+    setAuditError('');
+    try {
+      const latest = getLatestBook();
+      const context = [
+        `TITLE / GENRE: ${latest.title} · ${latest.genre}`,
+        `WORD TARGET: ${latest.targetTotalWords} · CURRENT WORDS: ${latest.chapters.reduce((sum, chapter) => sum + countWords(chapter.content), 0)}`,
+        `CHAPTERS:\n${latest.chapters.map((chapter) => `Ch ${chapter.number} [${chapter.status}] ${chapter.title} | ${countWords(chapter.content)} / ${chapter.targetWords} words | timeline: ${chapter.timelineLabel || 'unplaced'} | POV: ${latest.characters.find((character) => character.id === chapter.povCharacterId)?.name || 'unassigned'}\nSynopsis: ${chapter.synopsis || 'MISSING'}\nEnding: ${(chapter.content || '').slice(-260) || 'NO DRAFT'}`).join('\n') || 'No chapters.'}`,
+        `CHARACTERS:\n${latest.characters.slice(0, 18).map((character) => `${character.name} (${character.role}): wants ${character.psychology.coreDesire}; fears ${character.psychology.coreFear}; arc ${character.psychology.arcSummary}`).join('\n') || 'No dossiers.'}`,
+        `PLOT THREADS:\n${latest.plotThreads.slice(0, 16).map((thread) => `${thread.name} (${thread.type}): ${thread.description}`).join('\n') || 'None recorded.'}`,
+        `STORY BEATS:\n${latest.storyBeats.slice(0, 24).map((beat) => `${beat.act} / ${beat.label}: ${beat.description} [${beat.completed ? 'complete' : 'open'}]`).join('\n') || 'None recorded.'}`,
+        `WORLD CODEX:\n${latest.codex.slice(0, 20).map((entry) => `${entry.name}: ${entry.summary}`).join('\n') || 'None recorded.'}`,
+        `AUTHOR BRIEF: ${profile.brief || latest.metadata.logline || latest.metadata.backCoverBlurb || 'Not provided.'}`,
+      ].join('\n\n');
+      const prompt = [
+        'Perform a practical book-health and continuity audit. Look for status/progress problems, outline gaps, pacing or escalation concerns, character/POV consistency, unplaced timeline events, unresolved or dropped threads, canon risks, and the next highest-value authoring steps.',
+        'Be specific to this book. Do not invent evidence; distinguish a real issue from missing metadata. Return strict JSON only: {"status":"on_track|needs_attention|blocked","summary":"...","checks":[{"id":"short-id","label":"...","status":"on_track|needs_attention|blocked","detail":"evidence and recommendation"}],"actions":[{"id":"short-id","title":"imperative action","description":"specific next step and why","category":"continuity|structure|character|pacing|world|revision|planning|author_input","priority":"high|medium|low","chapterNumber":number|null}]}. Include 5-9 checks and 3-8 ordered actions. Link an action to a chapterNumber only when it refers to an existing chapter. The recommendations are proposals, not permission to change text.',
+        `BOOK MATERIAL:\n${context}`,
+      ].join('\n\n');
+      const result = await runAITask({
+        role: 'dev_editor',
+        prompt,
+        book: latest,
+        settings: aiSettings,
+        forceProvider: proseProvider,
+      });
+      if (!result.isLiveApi) throw new Error('The book-health check needs a live AI provider. Configure one in AI Settings, then retry.');
+      const parsed = safeParseJson(result.text);
+      if (!parsed || typeof parsed !== 'object') throw new Error('The AI returned an unreadable health check. Please run it again.');
+      const normalized = normalizeAudit(parsed, new Set(latest.chapters.map((chapter) => chapter.number)));
+      if (!normalized.checks.length) throw new Error('The AI returned no status checks. Please run the audit again.');
+      const nextAudit: AuthorAudit = { ...normalized, checkedAt: new Date().toISOString() };
+      setAudits((current) => ({ ...current, [book.id]: nextAudit }));
+      setReport(`Book health check complete: ${nextAudit.summary}`);
+      addAIRun({ provider: result.providerUsed, model: result.modelUsed, role: 'dev_editor', prompt, output: result.text, applied: false });
+    } catch (error) {
+      setAuditError(error instanceof Error ? error.message : 'The book-health check failed.');
+    } finally {
+      setAuditRunning(false);
+    }
+  };
+
+  const prepareCorrection = async (action?: AuthorSuggestedAction) => {
+    const latest = getLatestBook();
+    const chapter = (action?.chapterNumber ? latest.chapters.find((item) => item.number === action.chapterNumber) : undefined)
+      || latest.chapters.find((item) => item.id === correctionChapterId);
+    if (!chapter) {
+      setAuditError('Choose a chapter before preparing a correction.');
+      return;
+    }
+    const excerpt = correctionExcerpt.trim();
+    const instruction = (correctionInstruction || (action ? `${action.title}. ${action.description}` : '')).trim();
+    if (!instruction) {
+      setAuditError('Enter what should be corrected, or choose a suggested action.');
+      return;
+    }
+    if (!excerpt) {
+      setAuditError('Paste the exact passage to correct. AI Author will change only that passage.');
+      return;
+    }
+    if (excerpt.length > 1800) {
+      setAuditError('Keep the selected passage under 1,800 characters for a focused, reviewable correction.');
+      return;
+    }
+    const occurrences = chapter.content.split(excerpt).length - 1;
+    if (occurrences !== 1) {
+      setAuditError(occurrences === 0
+        ? 'That exact passage is not in the selected chapter. Copy it from the current manuscript and try again.'
+        : 'That passage appears more than once. Include a little more surrounding text so the target is unique.');
+      return;
+    }
+
+    setCorrectionRunning(true);
+    setAuditError('');
+    setCorrectionPreview(null);
+    try {
+      const provider = proseProvider;
+      const prompt = [
+        `Correct only this exact passage from Chapter ${chapter.number}, “${chapter.title}”.`,
+        `EDITORIAL ACTION: ${instruction}`,
+        'Preserve the established POV, tense, voice, facts, character intent, and all unaffected meaning. Keep the correction focused; do not add a preface, explanation, markdown, quotation marks, or rewrite the full chapter. Return only the revised passage.',
+        `EXACT PASSAGE TO REVISE:\n${excerpt}`,
+        `NEARBY CONTEXT FOR CONTINUITY (do not reproduce outside the passage):\n${chapter.content.slice(Math.max(0, chapter.content.indexOf(excerpt) - 320), chapter.content.indexOf(excerpt))}\n[PASSAGE]\n${chapter.content.slice(chapter.content.indexOf(excerpt) + excerpt.length, chapter.content.indexOf(excerpt) + excerpt.length + 320)}`,
+      ].join('\n\n');
+      const result = await runAITask({ role: 'line_editor', prompt, book: latest, chapter, settings: aiSettings, forceProvider: provider });
+      if (!result.isLiveApi) throw new Error('A live writing model is required to prepare a correction. Check the provider in AI Settings.');
+      const revised = result.text.trim().replace(/^```(?:\w+)?\s*|\s*```$/g, '');
+      if (!revised || revised === excerpt) throw new Error('The model did not produce a changed passage. Adjust the instruction and try again.');
+      setCorrectionPreview({ chapterId: chapter.id, actionId: action?.id, instruction, original: excerpt, revised, provider: result.providerUsed, model: result.modelUsed });
+      addAIRun({ provider: result.providerUsed, model: result.modelUsed, role: 'line_editor', chapterId: chapter.id, prompt, output: revised, applied: false });
+    } catch (error) {
+      setAuditError(error instanceof Error ? error.message : 'Could not prepare the correction.');
+    } finally {
+      setCorrectionRunning(false);
+    }
+  };
+
+  const applyCorrection = () => {
+    if (!correctionPreview) return;
+    const latest = getLatestBook();
+    const chapter = latest.chapters.find((item) => item.id === correctionPreview.chapterId);
+    if (!chapter) {
+      setAuditError('The chapter no longer exists. The correction was not applied.');
+      return;
+    }
+    if (chapter.content.split(correctionPreview.original).length - 1 !== 1) {
+      setAuditError('The chapter changed after this preview was prepared. Nothing was applied; refresh the passage and prepare a new correction.');
+      return;
+    }
+    createSnapshot(chapter.id, `Before AI Author correction · ${new Date().toLocaleString()}`);
+    updateChapter(chapter.id, { content: chapter.content.replace(correctionPreview.original, () => correctionPreview.revised), status: 'revision' });
+    if (correctionPreview.actionId) updateActionState(correctionPreview.actionId, 'done');
+    pushToast(`Correction applied to Chapter ${chapter.number}; the previous text is in snapshots.`, 'success');
+    setCorrectionPreview(null);
+    setCorrectionExcerpt('');
+    setCorrectionInstruction('');
+    setAuditError('');
   };
 
   const runAuthoringPass = async () => {
@@ -475,6 +756,139 @@ export const AIAuthorView: React.FC = () => {
               {!book.chapters.length && <p className="text-xs text-ink-muted">The first authoring pass will plan chapters from your brief.</p>}
             </div>
             <Button variant="outline" size="sm" onClick={() => setActiveNav('manuscript')} className="w-full justify-center"><ArrowRight className="h-3.5 w-3.5" /> Open Manuscript Binder</Button>
+          </Panel>
+
+          <Panel className="p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <SectionEyebrow>Status & Suggested Actions</SectionEyebrow>
+                <h2 className="mt-1 font-display text-xl font-semibold text-ink">Book health check</h2>
+                <p className="mt-1 text-[11px] text-ink-muted">Progress and metadata checks are live; run an AI review for continuity, structure, and prioritized next steps.</p>
+              </div>
+              <Button size="sm" variant="primary" onClick={() => void runBookHealthCheck()} disabled={auditRunning || running}>
+                {auditRunning ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : audit ? <RefreshCw className="h-3.5 w-3.5" /> : <ClipboardCheck className="h-3.5 w-3.5" />}
+                {auditRunning ? 'Checking…' : audit ? 'Refresh check' : 'Check book'}
+              </Button>
+            </div>
+            {auditError && <div className="rounded-lg border border-danger/30 bg-danger-soft/30 p-2.5 text-[11px] text-danger">{auditError}</div>}
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">Workspace checks</div>
+              <Badge variant={localChecks.some((check) => check.status === 'blocked') ? 'danger' : localChecks.some((check) => check.status === 'needs_attention') ? 'brass' : 'sage'}>
+                {localChecks.filter((check) => check.status === 'on_track').length}/{localChecks.length} on track
+              </Badge>
+            </div>
+            <div className="space-y-2">
+              {localChecks.map((check) => (
+                <div key={check.id} className="flex items-start gap-2 rounded-lg bg-canvas p-2.5">
+                  <CheckCircle2 className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${check.status === 'on_track' ? 'text-sage' : check.status === 'blocked' ? 'text-danger' : 'text-brass'}`} />
+                  <div className="min-w-0 flex-1"><div className="text-xs font-medium text-ink">{check.label}</div><div className="mt-0.5 text-[10px] leading-relaxed text-ink-muted">{check.detail}</div></div>
+                  <Badge variant={checkTone(check.status)}>{checkLabel(check.status)}</Badge>
+                </div>
+              ))}
+            </div>
+
+            {audit && (
+              <>
+                <div className="border-t border-line pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">AI editorial statuses · {providerLabel}</div>
+                    <Badge variant={checkTone(audit.status)}>{checkLabel(audit.status)}</Badge>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{audit.summary}</p>
+                  <div className="mt-3 space-y-2">
+                    {audit.checks.map((check) => (
+                      <div key={check.id} className="flex items-start gap-2">
+                        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${check.status === 'on_track' ? 'bg-sage' : check.status === 'blocked' ? 'bg-danger' : 'bg-brass'}`} />
+                        <div className="min-w-0 flex-1"><div className="text-xs font-medium text-ink">{check.label}</div><p className="text-[10px] leading-relaxed text-ink-muted">{check.detail}</p></div>
+                        <Badge variant={checkTone(check.status)}>{checkLabel(check.status)}</Badge>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 text-[10px] text-ink-muted">Checked {new Date(audit.checkedAt).toLocaleString()}</div>
+                </div>
+
+                <div className="border-t border-line pt-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">Suggested actions · {openActions.length} open</div>
+                    <button onClick={() => { setSelectedActionId('manual'); setCorrectionInstruction(''); setCorrectionExcerpt(''); setCorrectionPreview(null); }} className="text-[10px] font-medium text-accent hover:underline">Targeted correction</button>
+                  </div>
+                  {!audit.actions.length && <p className="text-xs text-ink-muted">No recommendations yet. Refresh the check after adding more book material.</p>}
+                  <div className="space-y-2">
+                    {audit.actions.map((action) => {
+                      const actionChapter = action.chapterNumber ? book.chapters.find((chapter) => chapter.number === action.chapterNumber) : undefined;
+                      return (
+                        <div key={action.id} className={`rounded-xl border p-3 ${action.state === 'open' ? 'border-line bg-canvas' : 'border-line/60 bg-subtle/50 opacity-75'}`}>
+                          <div className="flex items-start gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5"><span className="text-xs font-semibold text-ink">{action.title}</span><Badge variant={action.priority === 'high' ? 'danger' : action.priority === 'medium' ? 'brass' : 'outline'}>{action.priority}</Badge>{action.chapterNumber && <Badge variant="outline">Ch. {action.chapterNumber}</Badge>}</div>
+                              <p className="mt-1 text-[10px] leading-relaxed text-ink-secondary">{action.description}</p>
+                              <div className="mt-1 text-[9px] uppercase tracking-wide text-ink-muted">{action.category} · {action.state}</div>
+                            </div>
+                          </div>
+                          {action.state === 'open' && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {actionChapter && <Button size="sm" variant="ghost" onClick={() => { selectChapter(actionChapter.id); setActiveNav('manuscript'); }}><ArrowRight className="h-3 w-3" /> Open chapter</Button>}
+                              <Button size="sm" variant="ghost" onClick={() => {
+                                const direction = `${action.title}: ${action.description}`;
+                                updateProfile({ brief: [profile.brief.trim(), direction].filter(Boolean).join('\n\n') });
+                                updateActionState(action.id, 'done');
+                                pushToast('Suggestion added to the author direction and marked done.', 'success');
+                              }}><Check className="h-3 w-3" /> Add to direction</Button>
+                              <Button size="sm" variant="outline" onClick={() => {
+                                setSelectedActionId(action.id);
+                                setCorrectionInstruction(`${action.title}. ${action.description}`);
+                                setCorrectionExcerpt('');
+                                setCorrectionPreview(null);
+                                if (actionChapter) setCorrectionChapterId(actionChapter.id);
+                              }}><Wand2 className="h-3 w-3" /> Prepare correction</Button>
+                              <button title="Mark done" onClick={() => updateActionState(action.id, 'done')} className="rounded-md p-1.5 text-sage hover:bg-sage-soft"><Check className="h-3.5 w-3.5" /></button>
+                              <button title="Dismiss" onClick={() => updateActionState(action.id, 'dismissed')} className="rounded-md p-1.5 text-ink-muted hover:bg-subtle"><X className="h-3.5 w-3.5" /></button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {correctionComposerOpen && (
+              <div className="space-y-3 rounded-xl border border-accent/30 bg-accent-soft/20 p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div><div className="flex items-center gap-1.5 text-xs font-semibold text-ink"><Wand2 className="h-3.5 w-3.5 text-accent" /> Targeted correction preview</div><p className="mt-1 text-[10px] leading-relaxed text-ink-muted">AI changes only an exact passage you supply. Review it first; accepting creates a restorable chapter snapshot.</p></div>
+                  <button onClick={() => { setSelectedActionId(''); setCorrectionPreview(null); }} title="Close correction panel" className="rounded-md p-1 text-ink-muted hover:bg-subtle"><X className="h-3.5 w-3.5" /></button>
+                </div>
+                <label className="block text-[10px] font-medium text-ink-secondary">Chapter
+                  <select value={correctionChapterId} onChange={(event) => setCorrectionChapterId(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs text-ink">
+                    {book.chapters.map((chapter) => <option key={chapter.id} value={chapter.id}>Ch. {chapter.number} · {chapter.title}</option>)}
+                  </select>
+                </label>
+                <label className="block text-[10px] font-medium text-ink-secondary">What should improve?
+                  <textarea rows={2} value={correctionInstruction} onChange={(event) => setCorrectionInstruction(event.target.value)} placeholder="e.g. Make the character's decision clearer without explaining their feelings…" className="mt-1 w-full resize-y rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-muted" />
+                </label>
+                <label className="block text-[10px] font-medium text-ink-secondary">Exact passage to revise (max 1,800 characters)
+                  <textarea rows={4} value={correctionExcerpt} onChange={(event) => setCorrectionExcerpt(event.target.value)} placeholder="Paste a unique excerpt from the selected chapter. AI Author won't replace text outside this selection." className="mt-1 w-full resize-y rounded-lg border border-line bg-canvas px-2.5 py-2 text-xs leading-relaxed text-ink placeholder:text-ink-muted" />
+                </label>
+                <Button size="sm" variant="primary" onClick={() => void prepareCorrection(selectedAction)} disabled={correctionRunning || !book.chapters.length}>
+                  {correctionRunning ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                  {correctionRunning ? 'Preparing preview…' : 'Generate correction preview'}
+                </Button>
+                {correctionPreview && (
+                  <div className="space-y-2 border-t border-line pt-3">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted"><Clock3 className="h-3 w-3" /> {correctionPreview.provider} · {correctionPreview.model} · not applied yet</div>
+                    <div className="grid grid-cols-1 gap-2">
+                      <div className="rounded-lg bg-canvas p-2.5"><div className="mb-1 text-[9px] font-bold uppercase tracking-wide text-ink-muted">Before</div><p className="whitespace-pre-wrap text-[11px] leading-relaxed text-ink-secondary">{correctionPreview.original}</p></div>
+                      <div className="rounded-lg border border-sage/30 bg-sage-soft/20 p-2.5"><div className="mb-1 text-[9px] font-bold uppercase tracking-wide text-sage">Proposed</div><p className="whitespace-pre-wrap text-[11px] leading-relaxed text-ink">{correctionPreview.revised}</p></div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" variant="primary" onClick={applyCorrection}><Check className="h-3.5 w-3.5" /> Accept & save snapshot</Button>
+                      <Button size="sm" variant="outline" onClick={() => setCorrectionPreview(null)}><X className="h-3.5 w-3.5" /> Discard preview</Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </Panel>
 
           <Panel className="p-5 space-y-3">
