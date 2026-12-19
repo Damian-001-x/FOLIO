@@ -1,4 +1,4 @@
-import { AIPersonaRole, AIProvider, AIProviderSettings, BookProject, Chapter } from '../../types';
+import { AIPersonaRole, AIProvider, AIProviderSettings, BookProject, Chapter, Scene } from '../../types';
 import { analyzeReadability, runProofreadAudit } from '../nlp/proofreadEngine';
 
 export const AI_PERSONA_META: Record<AIPersonaRole, { label: string; badge: string; description: string; systemPrompt: string }> = {
@@ -6,7 +6,7 @@ export const AI_PERSONA_META: Record<AIPersonaRole, { label: string; badge: stri
     label: 'Drafting Co-Author',
     badge: 'Prose',
     description: 'Continues scenes in your exact cadence, deepens sensory textures, and expands beats.',
-    systemPrompt: 'You are an acclaimed literary novelist co-authoring prose. Match the exact POV, tense, rhythm, and sensory register of the excerpt without clichés.',
+    systemPrompt: 'You are an acclaimed literary novelist co-authoring this specific book. Treat the supplied manuscript, character dossiers, Codex, plot outline, and timeline as the primary authority; do not substitute generic genre assumptions or invent contradictions. Match the established POV, tense, voice, character motivations, continuity, and sensory register. Use only the book context that is relevant to the author’s request, and follow explicit author direction when they intentionally revise canon.',
   },
   dev_editor: {
     label: 'Developmental Editor',
@@ -115,22 +115,121 @@ function smartOfflineResponse(
   }
 }
 
+function buildCoauthorContext(book: BookProject, chapter?: Chapter, scene?: Scene): string {
+  const chapterIndex = chapter ? book.chapters.findIndex((item) => item.id === chapter.id) : -1;
+  const neighboringChapters = chapterIndex >= 0
+    ? book.chapters.slice(Math.max(0, chapterIndex - 2), chapterIndex)
+    : book.chapters.slice(-3);
+  const relevantChapterIds = new Set([
+    ...neighboringChapters.map((item) => item.id),
+    ...(chapter ? [chapter.id] : []),
+  ]);
+  const draftText = [chapter?.content || '', scene?.content || ''].join('\n').toLowerCase();
+  const characterIds = new Set([...(chapter?.characterIds || []), ...(scene?.characterIds || [])]);
+  if (chapter?.povCharacterId) characterIds.add(chapter.povCharacterId);
+  const relevantCharacters = [...book.characters]
+    .sort((a, b) => Number(characterIds.has(b.id)) - Number(characterIds.has(a.id)))
+    .filter((character) => characterIds.has(character.id) || !chapter || draftText.includes(character.name.toLowerCase()));
+  const characters = (relevantCharacters.length ? relevantCharacters : book.characters).slice(0, 12);
+  const characterById = new Map(book.characters.map((character) => [character.id, character]));
+
+  const codexIds = new Set([...(chapter?.codexIds || []), ...(scene?.codexIds || [])]);
+  const relevantCodex = [...book.codex]
+    .sort((a, b) => Number(codexIds.has(b.id)) - Number(codexIds.has(a.id)))
+    .filter((item) => codexIds.has(item.id) || !chapter || draftText.includes(item.name.toLowerCase()));
+  const codexEntries = (relevantCodex.length ? relevantCodex : book.codex).slice(0, 12);
+
+  const chapterOutline = book.chapters.slice(0, 60).map((item) => {
+    const marker = item.id === chapter?.id ? ' [CURRENT]' : '';
+    return `Ch. ${item.number} “${item.title}”${marker} | ${item.timelineLabel || 'undated'} | ${item.status}\n${(item.synopsis || item.notes || 'No summary yet.').slice(0, 360)}`;
+  }).join('\n');
+
+  const castCanon = characters.map((character) => {
+    const relationships = character.relationships.slice(0, 6).map((relationship) => {
+      const target = characterById.get(relationship.targetId);
+      return `${relationship.label} ${target?.name || 'unknown character'} (${relationship.dynamic}; ${relationship.notes})`;
+    }).join('; ');
+    return [
+      `${character.name} (${character.role}, ${character.status}) — ${character.tagline}`,
+      `Bio/notes: ${(character.bio || character.notes || 'Not documented.').slice(0, 420)}`,
+      `Motivation/arc: want=${character.psychology.coreDesire}; fear=${character.psychology.coreFear}; lie=${character.psychology.misbeliefLie}; truth=${character.psychology.truthNeeded}; arc=${character.psychology.arcSummary}`,
+      `Voice: ${character.voice.speechPattern}; ${character.voice.vocabularyLevel}; sample: ${character.voice.sampleLine}`,
+      relationships ? `Established ties: ${relationships}` : '',
+    ].filter(Boolean).join('\n');
+  }).join('\n\n');
+
+  const codexCanon = codexEntries.map((item) =>
+    `${item.name} [${item.category}] — ${item.summary}\nCanon/rules: ${(item.details || '').slice(0, 520)}${item.era ? `\nEra: ${item.era}` : ''}`
+  ).join('\n\n');
+
+  const plotThreads = book.plotThreads.slice(0, 14).map((thread) => {
+    const beats = Object.entries(thread.cells)
+      .filter(([chapterId]) => relevantChapterIds.has(chapterId))
+      .map(([chapterId, note]) => {
+        const linkedChapter = book.chapters.find((item) => item.id === chapterId);
+        return `${linkedChapter ? `Ch. ${linkedChapter.number}` : 'Chapter'}: ${note}`;
+      }).join('; ');
+    return `${thread.name} (${thread.type}): ${thread.description}${beats ? `\nRecent/current beats: ${beats}` : ''}`;
+  }).join('\n');
+
+  const beats = book.storyBeats
+    .filter((beat) => !chapter || !beat.linkedChapterId || beat.linkedChapterId === chapter.id)
+    .slice(0, 18)
+    .map((beat) => `${beat.act} · ${beat.label}${beat.linkedChapterId === chapter?.id ? ' [CURRENT CHAPTER]' : ''}: ${beat.description}`)
+    .join('\n');
+
+  const timelineEvents = (book.timelineEvents || [])
+    .filter((event) => !chapter || relevantChapterIds.has(event.chapterId))
+    .slice(0, 14)
+    .map((event) => {
+      const linkedChapter = book.chapters.find((item) => item.id === event.chapterId);
+      return `${linkedChapter ? `Ch. ${linkedChapter.number}` : 'Timeline'} · ${event.title}: ${event.description}`;
+    }).join('\n');
+
+  const previousProse = neighboringChapters.map((item) =>
+    `END OF CH. ${item.number} “${item.title}”:\n${(item.content || '').slice(-1700)}`
+  ).filter((text) => !text.endsWith(':\n')).join('\n\n');
+  const currentChapter = chapter
+      ? `CURRENT CHAPTER: Ch. ${chapter.number} “${chapter.title}” | ${chapter.timelineLabel} | POV: ${characterById.get(chapter.povCharacterId || '')?.name || 'not specified'} | Tension: ${chapter.tensionScore}/10\nSynopsis: ${chapter.synopsis || 'No synopsis recorded.'}\nChapter notes: ${chapter.notes || 'None.'}\n${scene ? `CHAPTER CONTEXT BEFORE ACTIVE SCENE:\n${(chapter.content || '').slice(-2600)}\nACTIVE SCENE: “${scene.title}”\nScene summary/notes: ${scene.summary}\nACTIVE SCENE TEXT:\n${(scene.content || '').slice(-7000)}` : `CURRENT MANUSCRIPT TEXT (latest portion):\n${(chapter.content || '').slice(-9000)}`}`
+    : `NO CHAPTER SELECTED. Use the manuscript map and book canon below. Recent manuscript sample:\n${book.chapters.slice(-2).map((item) => `Ch. ${item.number} “${item.title}”:\n${(item.content || '').slice(-1600)}`).join('\n\n') || 'No manuscript prose yet.'}`;
+
+  return [
+    'BOOK-CONTEXT PRIORITY: Treat this project’s existing manuscript and canon as the primary source of truth. Build on it rather than defaulting to generic genre conventions. Preserve established facts, voice, character motives, relationships, POV, tense, timeline, and plot direction. Do not contradict later planned beats; do not reveal future turns unless asked. If a requested change conflicts with existing canon, follow the author’s explicit direction and flag the conflict briefly.',
+    `BOOK: “${book.title}” (${book.genre})`,
+    `LOGLINE: ${book.metadata.logline || 'Not provided.'}`,
+    `BOOK BLURB: ${(book.metadata.backCoverBlurb || 'Not provided.').slice(0, 1400)}`,
+    `AUTHOR THEMES: ${(book.portfolioThemes || []).join(', ') || 'Not specified.'}`,
+    `MANUSCRIPT MAP (use for continuity; future beats are planning context, not permission to spoil):\n${chapterOutline.slice(0, 7000) || 'No chapters yet.'}`,
+    previousProse ? `IMMEDIATELY PRECEDING PROSE:\n${previousProse}` : '',
+    `CHARACTER CANON (selected chapter cast first):\n${castCanon || 'No character dossiers recorded.'}`,
+    `WORLD CODEX (linked/mentioned canon first):\n${codexCanon || 'No relevant Codex entries recorded.'}`,
+    `PLOT THREADS:\n${plotThreads || 'No plot threads recorded.'}`,
+    `STORY BEATS:\n${beats || 'No story beats recorded.'}`,
+    `TIMELINE EVENTS:\n${timelineEvents || 'No timeline events recorded.'}`,
+    currentChapter,
+  ].filter(Boolean).join('\n\n');
+}
+
 export async function runAITask(args: {
   role: AIPersonaRole;
   prompt: string;
   book: BookProject;
   chapter?: Chapter;
+  scene?: Scene;
   settings: AIProviderSettings;
   forceProvider?: AIProvider;
   forceModel?: string;
 }): Promise<AIGenerationResult> {
-  const { role, prompt, book, chapter, settings, forceProvider, forceModel } = args;
+  const { role, prompt, book, chapter, scene, settings, forceProvider, forceModel } = args;
   const provider = forceProvider || settings.roleRouting[role] || settings.activeProvider;
   const meta = AI_PERSONA_META[role];
+  const bookContext = role === 'coauthor'
+    ? buildCoauthorContext(book, chapter, scene)
+    : `BOOK: "${book.title}" (${book.genre})\nCHAPTER: ${
+        chapter ? `Ch. ${chapter.number} "${chapter.title}" (${chapter.timelineLabel})` : 'Full Project'
+      }\nEXCERPT:\n${(chapter?.content || book.metadata.backCoverBlurb).slice(0, 4500)}`;
 
-  const contextPayload = `${meta.systemPrompt}\n\nBOOK: "${book.title}" (${book.genre})\nCHAPTER: ${
-    chapter ? `Ch. ${chapter.number} "${chapter.title}" (${chapter.timelineLabel})` : 'Full Project'
-  }\nEXCERPT:\n${(chapter?.content || book.metadata.backCoverBlurb).slice(0, 4500)}\n\nUSER REQUEST:\n${prompt}`;
+  const contextPayload = `${bookContext}\n\nUSER REQUEST:\n${prompt}`;
 
   const targetModel =
     forceModel ||

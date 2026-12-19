@@ -269,7 +269,7 @@ export const ManuscriptView: React.FC = () => {
   const handleRunAI = async () => {
     if (!chapter || !aiPrompt.trim()) return;
     setAiLoading(true);
-    const res = await runAITask({ role: aiRole, prompt: aiPrompt, book, chapter, settings: aiSettings });
+    const res = await runAITask({ role: aiRole, prompt: aiPrompt, book, chapter, scene: activeScene, settings: aiSettings });
     setAiOutput(res.text);
     addAIRun({
       provider: res.providerUsed,
