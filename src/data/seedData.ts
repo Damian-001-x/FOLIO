@@ -26,7 +26,7 @@ export const STAGE_COLOR_MAP: Record<ChapterStatus, string> = PIPELINE_STAGES.re
   {} as Record<ChapterStatus, string>
 );
 
-export function createFrameworkBeats(framework: BookProject['activeFramework'], chapterIds: string[]): StoryBeat[] {
+export function createGlassMeridianBeats(framework: BookProject['activeFramework'], chapterIds: string[]): StoryBeat[] {
   const pick = (i: number) => chapterIds[Math.min(i, Math.max(0, chapterIds.length - 1))];
   if (framework === 'three_act') {
     return [
@@ -78,6 +78,72 @@ export function createFrameworkBeats(framework: BookProject['activeFramework'], 
     { id: 'stc-11', framework: 'save_the_cat', order: 11, act: 'Act II', label: 'All Is Lost / Dark Night', targetPercent: 78, description: 'Mirembe takes the blame to buy Seren an hour; the copper tube shatters in the gale.', linkedChapterId: pick(4), completed: false },
     { id: 'stc-12', framework: 'save_the_cat', order: 12, act: 'Act III', label: 'Finale & Closing Image', targetPercent: 92, description: 'Ascending the Great Arch to invert the brass lenses, restoring the city’s memory and echoing the opening harbor under bright amber dawn.', linkedChapterId: pick(5), completed: false },
   ];
+}
+
+/**
+ * Create a plot-neutral framework scaffold for a real project. These are structural
+ * prompts, not invented canon; AI Author can refine them into reviewed, canon-grounded
+ * beats from the manuscript, chapter plans, plot threads, and timeline.
+ */
+export function createFrameworkBeats(framework: BookProject['activeFramework']): StoryBeat[] {
+  type BeatTemplate = { act: string; label: string; targetPercent: number; purpose: string };
+  const templates: Record<BookProject['activeFramework'], BeatTemplate[]> = {
+    save_the_cat: [
+      { act: 'Act I', label: 'Opening Image', targetPercent: 1, purpose: 'Show the protagonist’s starting condition and the story’s central contrast.' },
+      { act: 'Act I', label: 'Theme Stated', targetPercent: 5, purpose: 'Surface the story’s central question or lesson without resolving it.' },
+      { act: 'Act I', label: 'Set-Up', targetPercent: 10, purpose: 'Establish the protagonist, their world, needs, flaws, and key relationships.' },
+      { act: 'Act I', label: 'Catalyst', targetPercent: 12, purpose: 'Introduce the event that disrupts the existing situation.' },
+      { act: 'Act I', label: 'Debate', targetPercent: 20, purpose: 'Show the protagonist weighing the cost and risk of responding.' },
+      { act: 'Act II', label: 'Break into Two', targetPercent: 25, purpose: 'Commit the protagonist to a new course of action.' },
+      { act: 'Act II', label: 'B Story', targetPercent: 30, purpose: 'Develop a relationship or secondary thread that pressures the central theme.' },
+      { act: 'Act II', label: 'Fun and Games', targetPercent: 40, purpose: 'Deliver the premise’s distinctive situations while escalating consequences.' },
+      { act: 'Act II', label: 'Midpoint', targetPercent: 50, purpose: 'Create a consequential reversal that changes the protagonist’s understanding or stakes.' },
+      { act: 'Act II', label: 'Bad Guys Close In', targetPercent: 68, purpose: 'Tighten external opposition and internal conflict in cause-and-effect sequence.' },
+      { act: 'Act II', label: 'All Is Lost / Dark Night', targetPercent: 78, purpose: 'Force a meaningful loss and the realization needed for the final choice.' },
+      { act: 'Act III', label: 'Finale & Closing Image', targetPercent: 92, purpose: 'Resolve the central conflict through the protagonist’s changed choices and echo the opening.' },
+    ],
+    three_act: [
+      { act: 'Act I', label: 'Exposition & Ordinary World', targetPercent: 5, purpose: 'Establish the protagonist, setting, desire, and pressure in the status quo.' },
+      { act: 'Act I', label: 'Inciting Incident', targetPercent: 12, purpose: 'Disrupt the status quo with a story-specific event.' },
+      { act: 'Act I', label: 'Plot Point One', targetPercent: 25, purpose: 'Close off the old path and commit the protagonist to the central conflict.' },
+      { act: 'Act II', label: 'Rising Action & Allies', targetPercent: 38, purpose: 'Escalate obstacles, choices, and relationships as the protagonist pursues a goal.' },
+      { act: 'Act II', label: 'Midpoint Reversal', targetPercent: 50, purpose: 'Shift the stakes or understanding in a way that redirects the story.' },
+      { act: 'Act II', label: 'Crisis / All Is Lost', targetPercent: 75, purpose: 'Bring the protagonist to the costliest choice or apparent defeat.' },
+      { act: 'Act III', label: 'Climax', targetPercent: 90, purpose: 'Resolve the central conflict through an irreversible, character-driven action.' },
+      { act: 'Act III', label: 'Resolution', targetPercent: 98, purpose: 'Show the consequences and the new equilibrium.' },
+    ],
+    heros_journey: [
+      { act: 'Departure', label: 'Ordinary World', targetPercent: 5, purpose: 'Show the protagonist’s starting world and unresolved need.' },
+      { act: 'Departure', label: 'Call to Adventure', targetPercent: 12, purpose: 'Present the challenge that calls the protagonist beyond the familiar.' },
+      { act: 'Departure', label: 'Mentor / Refusal', targetPercent: 20, purpose: 'Test the call through guidance, resistance, or both.' },
+      { act: 'Initiation', label: 'Crossing the Threshold', targetPercent: 28, purpose: 'Show the protagonist’s committed entry into unfamiliar stakes.' },
+      { act: 'Initiation', label: 'Tests, Allies & Enemies', targetPercent: 45, purpose: 'Use story-specific trials to develop alliances and opposition.' },
+      { act: 'Initiation', label: 'The Ordeal', targetPercent: 68, purpose: 'Force a confrontation with the deepest external or internal danger.' },
+      { act: 'Return', label: 'Road Back & Resurrection', targetPercent: 88, purpose: 'Test whether the protagonist has truly changed under final pressure.' },
+      { act: 'Return', label: 'Return with the Elixir', targetPercent: 98, purpose: 'Show what the protagonist brings back and how the world has changed.' },
+    ],
+    seven_point: [
+      { act: 'Opening', label: 'Hook', targetPercent: 5, purpose: 'Establish the protagonist’s initial state and a compelling story question.' },
+      { act: 'Turn', label: 'Plot Turn 1', targetPercent: 20, purpose: 'Introduce the central conflict and propel the protagonist into action.' },
+      { act: 'Pinch', label: 'Pinch Point 1', targetPercent: 35, purpose: 'Make the opposition and consequences concrete.' },
+      { act: 'Center', label: 'Midpoint', targetPercent: 50, purpose: 'Shift the protagonist from reaction to purposeful pursuit, or reverse that direction.' },
+      { act: 'Pinch', label: 'Pinch Point 2', targetPercent: 68, purpose: 'Increase pressure and expose the cost of failure.' },
+      { act: 'Turn', label: 'Plot Turn 2', targetPercent: 82, purpose: 'Provide the insight, tool, or decision needed for the climax.' },
+      { act: 'Close', label: 'Resolution', targetPercent: 96, purpose: 'Resolve the central story question and establish the changed state.' },
+    ],
+  };
+
+  const generatedAt = Date.now().toString(36);
+  return templates[framework].map((template, index) => ({
+    id: `beat-${framework}-${generatedAt}-${index + 1}`,
+    framework,
+    order: index + 1,
+    act: template.act,
+    label: template.label,
+    targetPercent: template.targetPercent,
+    description: `${template.purpose} Replace this structural prompt with a plot-specific event grounded in your story.`,
+    completed: false,
+  }));
 }
 
 export const SEED_BOOK_ID = 'book-glass-meridian';
@@ -769,7 +835,7 @@ Seren braced her boot against the wet brass ring as Cassian reached for the lock
 When the glass meridian finally cracked along its true line, the dawn did not break gently—it rang like a thousand harbor bells struck in unison.`,
       },
     ],
-    storyBeats: createFrameworkBeats('save_the_cat', ['ch-01', 'ch-02', 'ch-03', 'ch-04', 'ch-05', 'ch-06']),
+    storyBeats: createGlassMeridianBeats('save_the_cat', ['ch-01', 'ch-02', 'ch-03', 'ch-04', 'ch-05', 'ch-06']),
     plotThreads: [
       {
         id: 'pt-main',

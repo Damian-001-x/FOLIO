@@ -66,7 +66,7 @@ export const ArchitectView: React.FC = () => {
           <SectionEyebrow>Narrative Architecture</SectionEyebrow>
           <h2 className="font-display text-4xl font-semibold text-ink leading-tight">Story & Plot Architect</h2>
           <p className="text-xs text-ink-muted mt-1">
-            Map beats, track subplot threads across chapters, and sculpt your tension curve.
+            Map beats, threads, and tension. Framework beats are structural prompts; use “Align beats with story” for canon-grounded proposals.
           </p>
         </div>
 
@@ -109,10 +109,10 @@ export const ArchitectView: React.FC = () => {
             <Upload className="w-3.5 h-3.5" /> Import Beats
           </Button>
           <Button size="sm" variant="primary" onClick={() => {
-            stageAIAuthorContext(book.id, 'Focus on the Plot Architect: propose useful additions, updates, or safe removals for plot threads and story beats. Keep proposals consistent with the book and its chapter timeline. Never alter canon directly; each proposal must remain subject to author review.');
+            stageAIAuthorContext(book.id, 'Align the existing story beats with this book’s actual plot and manuscript. Audit each beat against chapter synopses and drafted scenes, then propose only necessary updates to existing beats. Keep the current framework and canon; do not invent plot events, change chapter prose, or delete beats. Ground every proposal in named chapters and preserve the causal order of the story. Leave supported beats unchanged. Each proposal must remain subject to my individual review and approval.');
             setActiveNav('ai-author');
           }}>
-            <Sparkles className="w-3.5 h-3.5" /> AI Author proposals
+            <Sparkles className="w-3.5 h-3.5" /> Align beats with story
           </Button>
         </div>
       </div>
@@ -401,7 +401,11 @@ export const ArchitectView: React.FC = () => {
               return (
                 <button
                   key={fw.id}
-                  onClick={() => setStoryFramework(fw.id)}
+                  onClick={() => {
+                    if (active) return;
+                    if (book.storyBeats.length && !window.confirm('Switching frameworks replaces this beat sheet with a new structural scaffold. Your current beat descriptions will be removed. Continue?')) return;
+                    setStoryFramework(fw.id);
+                  }}
                   className={`p-4 rounded-2xl border text-left transition-all ${
                     active ? 'bg-surface border-accent shadow-editorial' : 'bg-elevated border-line hover:border-line-strong'
                   }`}

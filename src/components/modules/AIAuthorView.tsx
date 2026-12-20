@@ -656,20 +656,40 @@ export const AIAuthorView: React.FC = () => {
     setCanonError('');
     try {
       const latest = getLatestBook();
+      const alignStoryBeats = /align.{0,40}beats|beats.{0,40}align/i.test(instruction);
       const material = [
         `BOOK: ${latest.title} · ${latest.genre}`,
         `AUTHOR DIRECTION: ${profile.brief || latest.metadata.logline || 'Use the existing manuscript and canon.'}`,
         `CHARACTERS:\n${latest.characters.map((character) => `${character.name} [${character.role}] ${character.tagline}; age ${character.age}; occupation ${character.occupation}; origin ${character.origin}; desire ${character.psychology.coreDesire}; fear ${character.psychology.coreFear}; arc ${character.psychology.arcSummary}; voice ${character.voice.speechPattern}`).join('\n') || 'No character dossiers yet.'}`,
         `WORLD CODEX:\n${latest.codex.map((entry) => `${entry.name} [${entry.category}] ${entry.summary}; details ${entry.details.slice(0, 350)}`).join('\n') || 'No Codex entries yet.'}`,
-        `PLOT THREADS:\n${latest.plotThreads.map((thread) => `${thread.name} [${thread.type}] ${thread.description}`).join('\n') || 'No plot threads yet.'}`,
-        `STORY BEATS:\n${latest.storyBeats.map((beat) => `${beat.act}: ${beat.label} (${beat.targetPercent}%) ${beat.description}`).join('\n') || 'No beats yet.'}`,
-        `CHAPTERS:\n${latest.chapters.map((chapter) => `Ch. ${chapter.number} ${chapter.title} [${chapter.status}] timeline ${chapter.timelineLabel}; synopsis: ${chapter.synopsis}`).join('\n') || 'No chapters yet.'}`,
+        `PLOT THREADS:\n${latest.plotThreads.map((thread) => {
+          const chapterBeats = Object.entries(thread.cells || {}).map(([chapterId, note]) => {
+            const chapter = latest.chapters.find((item) => item.id === chapterId);
+            return `${chapter ? `Ch. ${chapter.number} ${chapter.title}` : chapterId}: ${note}`;
+          }).join(' | ');
+          return `${thread.name} [${thread.type}] ${thread.description}${chapterBeats ? `\nThread progression: ${chapterBeats}` : ''}`;
+        }).join('\n') || 'No plot threads yet.'}`,
+        `TIMELINE EVENTS:\n${(latest.timelineEvents || []).map((event) => {
+          const chapter = latest.chapters.find((item) => item.id === event.chapterId);
+          return `${chapter ? `Ch. ${chapter.number}` : event.chapterId} · ${event.title}: ${event.description}`;
+        }).join('\n') || 'No timeline events yet.'}`,
+        `ACTIVE BEAT FRAMEWORK: ${latest.activeFramework}`,
+        `STORY BEATS:\n${latest.storyBeats.map((beat) => `${beat.order}. ${beat.act}: ${beat.label} (${beat.targetPercent}%) [${beat.completed ? 'complete' : 'open'}; linked chapter ${beat.linkedChapterId || 'none'}] ${beat.description}`).join('\n') || 'No beats yet.'}`,
+        `CHAPTERS:\n${latest.chapters.map((chapter) => {
+          const opening = chapter.content.trim().slice(0, 420);
+          const ending = chapter.content.trim().length > 700 ? chapter.content.trim().slice(-280) : '';
+          return `Ch. ${chapter.number} [id: ${chapter.id}] ${chapter.title} [${chapter.status}] timeline ${chapter.timelineLabel}; synopsis: ${chapter.synopsis || 'none'}; prose evidence: ${opening || 'no prose'}${ending ? ` … [ending] ${ending}` : ''}`;
+        }).join('\n') || 'No chapters yet.'}`,
         `CURRENT PITCH: ${latest.metadata.logline}\nBACK-COVER COPY: ${latest.metadata.backCoverBlurb}`,
       ].join('\n\n');
       const prompt = [
-        'Act as the book’s story-bible editor. Propose concrete, canon-consistent changes that improve missing or weak worldbuilding, cast depth, relationships implied by the story, plot-thread tracking, story beats, or the book pitch.',
+        alignStoryBeats
+          ? 'Act as a continuity-focused developmental editor. Compare every existing story beat with this book’s actual chapter synopses, drafted prose, plot threads, character arcs, timeline, and author direction. Propose only evidence-based updates to beats that are genuinely out of sync. Keep the active framework, preserve supported beats, maintain causal order, and never invent new plot facts. Do not create or delete beats in alignment mode.'
+          : 'Act as the book’s story-bible editor. Propose concrete, canon-consistent changes that improve missing or weak worldbuilding, cast depth, relationships implied by the story, plot-thread tracking, story beats, or the book pitch.',
         `AUTHOR'S SPECIFIC REQUEST: ${instruction.trim().slice(0, 5000) || 'No specific request; identify the highest-value story-bible gaps and opportunities.'}`,
-        'Return strict JSON only: {"summary":"...","proposals":[{"id":"...","entity":"character|codex|plot_thread|story_beat|metadata","operation":"create|update|delete","targetName":"exact existing name for update/delete, empty for create","title":"short action title","rationale":"why this helps this specific book","data":{...}}]}. Return 2-8 proposals, prioritized. Updates/deletes must target exact existing names. Avoid duplicate characters or lore. Do not rewrite manuscript chapters here. Never delete unless an existing entry is clearly redundant, contradicted by established canon, and not referenced by chapters/threads; deletion still requires explicit author confirmation.',
+        alignStoryBeats
+          ? 'Return strict JSON only with a summary and proposals. For each changed beat, use entity "story_beat", operation "update", and targetName equal to the beat’s exact current label. The rationale must cite the chapter number(s) that support the correction. Use only supported beat fields: act, label, description, targetPercent (0–100), and linkedChapterId (an exact chapter ID from the chapter list, or empty). Return no more than 8 proposals; return an empty proposals array when the existing beats are already supported. Do not rewrite chapter text or propose other entity types.'
+          : 'Return strict JSON only: {"summary":"...","proposals":[{"id":"...","entity":"character|codex|plot_thread|story_beat|metadata","operation":"create|update|delete","targetName":"exact existing name for update/delete, empty for create","title":"short action title","rationale":"why this helps this specific book","data":{...}}]}. Return 2-8 proposals, prioritized. Updates/deletes must target exact existing names. Avoid duplicate characters or lore. Do not rewrite manuscript chapters here. Never delete unless an existing entry is clearly redundant, contradicted by established canon, and not referenced by chapters/threads; deletion still requires explicit author confirmation.',
         'Character data may use name, role, tagline, age, occupation, origin, status, aliases, personalityTraits, flaws, virtues, bio, notes, psychology (archetype, coreDesire, coreFear, ghostWound, misbeliefLie, truthNeeded, arcType, arcSummary, moralAlignment), and voice (speechPattern, vocabularyLevel, verbalTics, sampleLine). Codex data may use name, category, summary, details, tags, pronunciation, era, spellcheckSafe, color. Plot-thread data may use name, type, description. Story-beat data may use act, label, description, targetPercent. Metadata data may use logline, backCoverBlurb, authorBio, dedication, epigraph, acknowledgments, keywords, compTitles, genre, or portfolioThemes. Only include fields that actually need changes.',
         `BOOK BIBLE MATERIAL:\n${material}`,
       ].join('\n\n');
@@ -839,12 +859,23 @@ export const AIAuthorView: React.FC = () => {
           const description = safeText(data.description, 1500) || existing?.description || '';
           if (!label || !description) throw new Error('Story-beat proposal needs both a label and description.');
           if (latest.storyBeats.some((beat) => beat.id !== existing?.id && normalizeName(beat.label) === normalizeName(label))) throw new Error(`“${label}” already exists in Story Beats.`);
-          const targetPercent = Math.min(100, Math.max(0, Number(data.targetPercent) || existing?.targetPercent || 0));
+          const proposedTarget = Number(data.targetPercent);
+          const targetPercent = Number.isFinite(proposedTarget) ? Math.min(100, Math.max(0, proposedTarget)) : existing?.targetPercent || 0;
+          const act = safeText(data.act, 100);
+          const hasLinkedChapterProposal = Object.prototype.hasOwnProperty.call(data, 'linkedChapterId');
+          const proposedChapterId = safeText(data.linkedChapterId, 160);
+          const linkedChapterId = proposedChapterId && latest.chapters.some((chapter) => chapter.id === proposedChapterId)
+            ? proposedChapterId
+            : undefined;
           if (existing) {
-            updateBeat(existing.id, { label, description, targetPercent });
-            const act = safeText(data.act, 100);
-            if (act && act !== existing.act) updateBook(book.id, { storyBeats: getLatestBook().storyBeats.map((beat) => beat.id === existing.id ? { ...beat, act } : beat) });
-          } else addBeat(safeText(data.act, 100) || 'Act', label, description, targetPercent);
+            updateBeat(existing.id, {
+              label,
+              description,
+              targetPercent,
+              ...(act ? { act } : {}),
+              ...(hasLinkedChapterProposal ? { linkedChapterId } : {}),
+            });
+          } else addBeat(act || 'Act', label, description, targetPercent);
         }
       } else if (proposal.entity === 'metadata') {
         const metadataPatch: Record<string, any> = {};

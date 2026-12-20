@@ -204,7 +204,7 @@ interface AppActions {
   // Story Architect
   setStoryFramework: (framework: StoryFramework) => void;
   toggleBeatComplete: (beatId: string) => void;
-  updateBeat: (beatId: string, patch: { label?: string; description?: string; linkedChapterId?: string; targetPercent?: number }) => void;
+  updateBeat: (beatId: string, patch: { act?: string; label?: string; description?: string; linkedChapterId?: string; targetPercent?: number }) => void;
   addBeat: (act: string, label: string, description: string, targetPercent: number) => void;
   updatePlotCell: (threadId: string, chapterId: string, value: string) => void;
   addPlotThread: (name: string, type: 'main' | 'subplot' | 'character' | 'mystery' | 'theme', color: string) => void;
@@ -410,7 +410,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
             assigneeId: baseBook.team[0].id,
           },
         ],
-        storyBeats: createFrameworkBeats('save_the_cat', [chId]),
+        storyBeats: createFrameworkBeats('save_the_cat'),
         plotThreads: [
           { id: uid('pt'), name: 'Main Plot', color: '#9a342d', type: 'main', description: 'Primary dramatic spine.', cells: {} },
         ],
@@ -1158,7 +1158,7 @@ export const useAppStore = create<AppState & AppActions>((set, get) => {
       updateActiveBook((b) => ({
         ...b,
         activeFramework: framework,
-        storyBeats: createFrameworkBeats(framework, b.chapters.map((c) => c.id)),
+        storyBeats: createFrameworkBeats(framework),
       }));
       get().pushToast('Switched story beat framework.', 'info');
     },
