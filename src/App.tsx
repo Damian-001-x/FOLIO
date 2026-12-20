@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, useEffect } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import { Megaphone, ShieldOff } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
@@ -14,24 +14,25 @@ import { ImportDialog } from './components/modals/ImportDialog';
 import { AICompanion } from './components/studio/AICompanion';
 import { ToastContainer, Panel } from './components/ui/Primitives';
 import { AuthGate, AccountStatusScreen } from './components/auth/AuthGate';
-import { DashboardView } from './components/modules/DashboardView';
-import { PortfolioView } from './components/modules/PortfolioView';
-import { LibraryView } from './components/modules/LibraryView';
-import { ManuscriptView } from './components/modules/ManuscriptView';
-import { ArchitectView } from './components/modules/ArchitectView';
-import { CharactersView } from './components/modules/CharactersView';
-import { CodexView } from './components/modules/CodexView';
-import OutsourceView from './components/modules/OutsourceView';
-import { ProofreadView } from './components/modules/ProofreadView';
-import { NarrativeLabView } from './components/modules/NarrativeLabView';
-import { AIStudioView } from './components/modules/AIStudioView';
-import { AIAuthorView } from './components/modules/AIAuthorView';
-import { TeamReviewView } from './components/modules/TeamReviewView';
-import { PipelineView } from './components/modules/PipelineView';
-import { GalleyView } from './components/modules/GalleyView';
-import { PublishingView } from './components/modules/PublishingView';
-import { AdminView } from './components/modules/AdminView';
-import { SettingsView } from './components/modules/SettingsView';
+// Keep heavyweight workspaces out of the initial bundle; modules load on first visit.
+const DashboardView = React.lazy(() => import('./components/modules/DashboardView').then((m) => ({ default: m.DashboardView })));
+const PortfolioView = React.lazy(() => import('./components/modules/PortfolioView').then((m) => ({ default: m.PortfolioView })));
+const LibraryView = React.lazy(() => import('./components/modules/LibraryView').then((m) => ({ default: m.LibraryView })));
+const ManuscriptView = React.lazy(() => import('./components/modules/ManuscriptView').then((m) => ({ default: m.ManuscriptView })));
+const ArchitectView = React.lazy(() => import('./components/modules/ArchitectView').then((m) => ({ default: m.ArchitectView })));
+const CharactersView = React.lazy(() => import('./components/modules/CharactersView').then((m) => ({ default: m.CharactersView })));
+const CodexView = React.lazy(() => import('./components/modules/CodexView').then((m) => ({ default: m.CodexView })));
+const OutsourceView = React.lazy(() => import('./components/modules/OutsourceView'));
+const ProofreadView = React.lazy(() => import('./components/modules/ProofreadView').then((m) => ({ default: m.ProofreadView })));
+const NarrativeLabView = React.lazy(() => import('./components/modules/NarrativeLabView').then((m) => ({ default: m.NarrativeLabView })));
+const AIStudioView = React.lazy(() => import('./components/modules/AIStudioView').then((m) => ({ default: m.AIStudioView })));
+const AIAuthorView = React.lazy(() => import('./components/modules/AIAuthorView').then((m) => ({ default: m.AIAuthorView })));
+const TeamReviewView = React.lazy(() => import('./components/modules/TeamReviewView').then((m) => ({ default: m.TeamReviewView })));
+const PipelineView = React.lazy(() => import('./components/modules/PipelineView').then((m) => ({ default: m.PipelineView })));
+const GalleyView = React.lazy(() => import('./components/modules/GalleyView').then((m) => ({ default: m.GalleyView })));
+const PublishingView = React.lazy(() => import('./components/modules/PublishingView').then((m) => ({ default: m.PublishingView })));
+const AdminView = React.lazy(() => import('./components/modules/AdminView').then((m) => ({ default: m.AdminView })));
+const SettingsView = React.lazy(() => import('./components/modules/SettingsView').then((m) => ({ default: m.SettingsView })));
 import { startAppCloudSync } from './lib/sync/appSync';
 
 const FeatureDisabledNotice: React.FC<{ title: string }> = ({ title }) => (
@@ -213,7 +214,9 @@ export function App() {
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                 className="min-h-full"
               >
-                {renderModule()}
+                <Suspense fallback={<div className="min-h-[50vh] flex items-center justify-center text-xs text-ink-muted"><span className="animate-pulse">Opening workspace…</span></div>}>
+                  {renderModule()}
+                </Suspense>
               </motion.div>
             </AnimatePresence>
           </div>

@@ -18,6 +18,16 @@ interface OpenCompanionOpts {
   prompt?: string;
 }
 
+export interface WritingSprint {
+  bookId: string;
+  startedAt: number;
+  durationSeconds: number;
+  startingWords: number;
+  wordTarget: number;
+  status: 'running' | 'paused' | 'complete';
+  pausedSecondsRemaining?: number;
+}
+
 const ASSISTIVE_KEY = 'folio_assistive_hidden_v1';
 const REACTIONS_KEY = 'folio_tactile_reactions_v1';
 
@@ -94,6 +104,13 @@ interface StudioToolsState {
 
   heartedIds: string[];
   toggleHeart: (id: string) => void;
+
+  writingSprint: WritingSprint | null;
+  startWritingSprint: (sprint: Omit<WritingSprint, 'startedAt' | 'status' | 'pausedSecondsRemaining'>) => void;
+  pauseWritingSprint: (secondsRemaining: number) => void;
+  resumeWritingSprint: () => void;
+  completeWritingSprint: () => void;
+  clearWritingSprint: () => void;
 }
 
 export const useStudioToolsStore = create<StudioToolsState>((set) => ({
@@ -177,4 +194,17 @@ export const useStudioToolsStore = create<StudioToolsState>((set) => ({
       saveStringList(REACTIONS_KEY, next);
       return { heartedIds: next };
     }),
+
+  writingSprint: null,
+  startWritingSprint: (sprint) => set({ writingSprint: { ...sprint, startedAt: Date.now(), status: 'running' } }),
+  pauseWritingSprint: (secondsRemaining) => set((s) => s.writingSprint
+    ? { writingSprint: { ...s.writingSprint, durationSeconds: Math.max(0, secondsRemaining), status: 'paused', pausedSecondsRemaining: Math.max(0, secondsRemaining) } }
+    : {}),
+  resumeWritingSprint: () => set((s) => s.writingSprint
+    ? { writingSprint: { ...s.writingSprint, startedAt: Date.now(), status: 'running', pausedSecondsRemaining: undefined } }
+    : {}),
+  completeWritingSprint: () => set((s) => s.writingSprint
+    ? { writingSprint: { ...s.writingSprint, status: 'complete', pausedSecondsRemaining: 0 } }
+    : {}),
+  clearWritingSprint: () => set({ writingSprint: null }),
 }));

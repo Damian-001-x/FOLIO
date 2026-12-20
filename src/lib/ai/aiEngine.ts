@@ -349,6 +349,7 @@ export async function runAITask(args: {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            systemInstruction: { parts: [{ text: meta.systemPrompt }] },
             contents: [{ parts: [{ text: contextPayload }] }],
             generationConfig: { temperature: settings.temperature },
           }),
@@ -370,6 +371,7 @@ export async function runAITask(args: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: targetModel,
+          system: meta.systemPrompt,
           prompt: contextPayload,
           stream: false,
         }),

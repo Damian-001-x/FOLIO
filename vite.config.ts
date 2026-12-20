@@ -17,5 +17,23 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    // The PDF.js parser is an intentional on-demand vendor chunk (about 500.15 kB); all other chunks stay below this narrow ceiling.
+    chunkSizeWarningLimit: 501,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('/node_modules/')) return undefined;
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react-vendor';
+          if (/\/node_modules\/(framer-motion|motion-dom|motion-utils)\//.test(id)) return 'motion-vendor';
+          if (/\/node_modules\/recharts\//.test(id) || /\/node_modules\/d3-[^/]+\//.test(id)) return 'charts-vendor';
+          if (/\/node_modules\/@supabase\//.test(id)) return 'supabase-vendor';
+          if (/\/node_modules\/pdfjs-dist\//.test(id)) return 'pdfjs-vendor';
+          if (/\/node_modules\/docx\//.test(id)) return 'docx-vendor';
+          if (/\/node_modules\/jspdf\//.test(id)) return 'jspdf-vendor';
+          if (/\/node_modules\/jszip\//.test(id)) return 'jszip-vendor';
+          return undefined;
+        },
+      },
+    },
   },
 });

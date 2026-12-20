@@ -1,5 +1,4 @@
 import JSZip from 'jszip';
-import { parsePdfFile } from './pdf';
 import {
   ArcReviewer,
   BookProject,
@@ -407,6 +406,7 @@ export async function parseManuscriptFile(file: File): Promise<ParsedManuscript>
     return parseEpubBuffer(await file.arrayBuffer(), file.name);
   }
   if (ext === 'pdf') {
+    const { parsePdfFile } = await import('./pdf');
     const parsed = await parsePdfFile(file);
     const chapters: ImportedChapterDraft[] = parsed.chapters.map((chapter) => ({
       title: chapter.title,

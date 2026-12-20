@@ -224,10 +224,11 @@ function cleanTitle(value: unknown): string {
 
 /** Read just the document metadata (for shelf labels at upload time). */
 export async function readPdfMetadata(file: File): Promise<{ title: string; author: string } | null> {
-  let doc: pdfjsLib.PDFDocumentProxy | null = null;
+  let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
   try {
     const data = new Uint8Array(await file.arrayBuffer());
-    doc = await pdfjsLib.getDocument({ data }).promise;
+    loadingTask = pdfjsLib.getDocument({ data });
+    const doc = await loadingTask.promise;
     const meta = await doc.getMetadata();
     const info = (meta?.info || {}) as Record<string, unknown>;
     return {
@@ -237,7 +238,7 @@ export async function readPdfMetadata(file: File): Promise<{ title: string; auth
   } catch {
     return null;
   } finally {
-    await doc?.destroy().catch(() => {});
+    await loadingTask?.destroy().catch(() => {});
   }
 }
 
@@ -247,7 +248,8 @@ export async function readPdfMetadata(file: File): Promise<{ title: string; auth
  */
 export async function parsePdfFile(file: File): Promise<ParsedPdfBook> {
   const data = new Uint8Array(await file.arrayBuffer());
-  const doc = await pdfjsLib.getDocument({ data }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data });
+  const doc = await loadingTask.promise;
   try {
     const meta = await doc.getMetadata().catch(() => null);
     const info = (meta?.info || {}) as Record<string, unknown>;
@@ -301,6 +303,6 @@ export async function parsePdfFile(file: File): Promise<ParsedPdfBook> {
 
     return { title, author, chapters, pageCount: doc.numPages };
   } finally {
-    await doc.destroy().catch(() => {});
+    await loadingTask.destroy().catch(() => {});
   }
 }

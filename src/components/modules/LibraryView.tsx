@@ -7,7 +7,6 @@ import {
   SlidersHorizontal, Sparkles, Upload, X, Trash2, Clock3,
 } from 'lucide-react';
 import { parseManuscriptFile } from '../../lib/import/importers';
-import { parsePdfFile, readPdfMetadata } from '../../lib/import/pdf';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useAppStore } from '../../store/useAppStore';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
@@ -137,6 +136,7 @@ export const LibraryView: React.FC = () => {
         const result = await parseManuscriptFile(file);
         parsed = { title: result.title, author: result.author, chapters: result.chapters.map((chapter) => ({ title: chapter.title, content: chapter.content })) };
       } else {
+        const { readPdfMetadata } = await import('../../lib/import/pdf');
         pdfMeta = await readPdfMetadata(file).catch(() => null);
       }
       const base = file.name.replace(/\.(pdf|epub|docx|md|markdown|txt|html?)$/i, '').replace(/[_-]+/g, ' ').trim();
@@ -184,6 +184,7 @@ export const LibraryView: React.FC = () => {
         // the native viewer for scanned or encrypted files with no text layer.
         let handled = false;
         try {
+          const { parsePdfFile } = await import('../../lib/import/pdf');
           const parsed = await parsePdfFile(file);
           if (parsed.chapters.some((chapter) => chapter.content.trim())) {
             setReaderDoc({ title: parsed.title || book.title, author: parsed.author || book.author, chapters: parsed.chapters.map((chapter) => ({ title: chapter.title, content: chapter.content })) });

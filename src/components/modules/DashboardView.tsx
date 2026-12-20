@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AreaChart,
   Area,
@@ -18,6 +18,15 @@ import {
   ArrowUpRight,
   Clock,
   BookOpen,
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  CircleCheck,
+  Flame,
+  Timer,
+  Play,
+  Pause,
+  RotateCcw,
 } from 'lucide-react';
 import { useAppStore, useActiveBook } from '../../store/useAppStore';
 import { useStudioToolsStore } from '../../store/useStudioToolsStore';
@@ -25,6 +34,7 @@ import { STUDIO_ASSETS } from '../../data/embeddedAssets';
 import { BookJacketPreview } from '../studio/BookJacketPreview';
 import { countWords, getCharacterDisplayName, SEED_BOOK_ID, STAGE_COLOR_MAP, STAGE_LABEL_MAP } from '../../data/seedData';
 import { runProofreadAudit } from '../../lib/nlp/proofreadEngine';
+import { analyzeProjectHealth } from '../../lib/health/projectHealth';
 import { Badge, Button, Panel, SectionEyebrow } from '../ui/Primitives';
 
 function localDayKey(date = new Date()): string {
@@ -45,6 +55,16 @@ export const DashboardView: React.FC = () => {
   const editorPrefs = useAppStore((s) => s.editorPrefs);
   const ignoredIds = useAppStore((s) => s.ignoredProofIssueIds);
   const openCompanion = useStudioToolsStore((s) => s.openCompanion);
+  const writingSprint = useStudioToolsStore((s) => s.writingSprint);
+  const startWritingSprint = useStudioToolsStore((s) => s.startWritingSprint);
+  const pauseWritingSprint = useStudioToolsStore((s) => s.pauseWritingSprint);
+  const resumeWritingSprint = useStudioToolsStore((s) => s.resumeWritingSprint);
+  const completeWritingSprint = useStudioToolsStore((s) => s.completeWritingSprint);
+  const clearWritingSprint = useStudioToolsStore((s) => s.clearWritingSprint);
+  const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
+  const [sprintMinutes, setSprintMinutes] = useState(25);
+  const [sprintTargetWords, setSprintTargetWords] = useState(300);
+  const [clockNow, setClockNow] = useState(Date.now());
 
   const isStarterSample = book.id === SEED_BOOK_ID;
   const totalWords = useMemo(() => isStarterSample ? 0 : book.chapters.reduce((acc, c) => acc + countWords(c.content), 0), [book.chapters, isStarterSample]);
@@ -69,6 +89,32 @@ export const DashboardView: React.FC = () => {
     });
   }, [writingActivity, editorPrefs.dailyWordGoal]);
   const weeklyWordsAdded = weeklyActivity.reduce((total, day) => total + day.words, 0);
+  const writingStreak = useMemo(() => {
+    const wroteOn = (date: Date) => {
+      const activity = writingActivity[localDayKey(date)];
+      return Boolean(activity && (activity.wordsAdded > 0 || activity.edits > 0));
+    };
+    const today = new Date();
+    const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12);
+    if (!wroteOn(cursor)) cursor.setDate(cursor.getDate() - 1);
+    let current = 0;
+    while (current < 90 && wroteOn(cursor)) {
+      current += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    let best = 0;
+    let run = 0;
+    for (let offset = 89; offset >= 0; offset -= 1) {
+      const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, 12);
+      run = wroteOn(day) ? run + 1 : 0;
+      best = Math.max(best, run);
+    }
+    return { current, best };
+  }, [writingActivity]);
+  const healthFindings = useMemo(
+    () => isStarterSample ? [] : analyzeProjectHealth(book),
+    [book, isStarterSample]
+  );
   const workspaceWords = useMemo(() => personalBooks.reduce((total, project) => total + project.chapters.reduce((sum, chapter) => sum + countWords(chapter.content), 0), 0), [personalBooks]);
   const openComments = isStarterSample ? 0 : book.comments.filter((c) => c.status === 'open').length;
   const pendingSuggestions = isStarterSample ? 0 : book.suggestions.filter((s) => s.status === 'pending').length;
@@ -82,6 +128,26 @@ export const DashboardView: React.FC = () => {
 
   const activeChapter = isStarterSample ? undefined : book.chapters.find((chapter) => chapter.id === activeChapterId) || book.chapters[0];
   const readingMins = Math.max(1, Math.round(totalWords / 238));
+  const remainingSprintSeconds = writingSprint
+    ? writingSprint.status === 'running'
+      ? Math.max(0, writingSprint.durationSeconds - Math.floor((clockNow - writingSprint.startedAt) / 1000))
+      : Math.max(0, writingSprint.pausedSecondsRemaining || 0)
+    : 0;
+  const sprintWordsAdded = writingSprint?.bookId === book.id
+    ? Math.max(0, totalWords - writingSprint.startingWords)
+    : null;
+
+  useEffect(() => {
+    if (!writingSprint || writingSprint.status !== 'running') return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setClockNow(now);
+      if (writingSprint.durationSeconds - Math.floor((now - writingSprint.startedAt) / 1000) <= 0) {
+        completeWritingSprint();
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [writingSprint, completeWritingSprint]);
 
   return (
     <div className="p-5 lg:p-8 max-w-[1440px] mx-auto space-y-6 animate-fade-in">
@@ -220,6 +286,64 @@ export const DashboardView: React.FC = () => {
         </Panel>
       </div>
 
+      {/* A lightweight in-memory sprint timer; no prose is modified by starting or ending a sprint. */}
+      <Panel className="p-5 lg:p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="min-w-0">
+            <SectionEyebrow>Write in focused intervals</SectionEyebrow>
+            <h3 className="mt-1 flex items-center gap-2 font-display text-2xl font-semibold text-ink"><Timer className="w-5 h-5 text-accent" /> Writing Sprint</h3>
+            <p className="mt-1 text-[11px] text-ink-muted">A private timer for this browser session. Your manuscript stays yours; sprint mode never edits text.</p>
+            {writingSprint?.status === 'complete' && (
+              <p className="mt-2 text-xs font-medium text-sage">Sprint complete · {sprintWordsAdded ?? '—'} words added to this project.</p>
+            )}
+          </div>
+
+          {writingSprint && writingSprint.status !== 'complete' ? (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4 lg:gap-6">
+              <div className="min-w-[112px] text-center">
+                <div className="font-mono text-4xl font-semibold tabular-nums tracking-tight text-ink" aria-live="polite">
+                  {String(Math.floor(remainingSprintSeconds / 60)).padStart(2, '0')}:{String(remainingSprintSeconds % 60).padStart(2, '0')}
+                </div>
+                <div className="text-[10px] uppercase tracking-widest text-ink-muted">{writingSprint.status === 'paused' ? 'Paused' : 'Remaining'}</div>
+              </div>
+              <div className="min-w-[145px]">
+                <div className="flex justify-between text-[10px] text-ink-muted"><span>Word target</span><span>{sprintWordsAdded ?? '—'} / {writingSprint.wordTarget}</span></div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-subtle"><div className="h-full rounded-full bg-sage transition-all" style={{ width: `${Math.min(100, ((sprintWordsAdded || 0) / Math.max(1, writingSprint.wordTarget)) * 100)}%` }} /></div>
+                <div className="mt-1 text-[10px] text-ink-muted">{writingSprint.bookId === book.id ? 'Active project' : 'Started in another project'}</div>
+              </div>
+              <div className="flex items-center gap-2">
+                {writingSprint.status === 'paused' ? (
+                  <Button size="sm" variant="primary" onClick={() => { setClockNow(Date.now()); resumeWritingSprint(); }}><Play className="w-3.5 h-3.5" /> Resume</Button>
+                ) : (
+                  <Button size="sm" variant="outline" onClick={() => pauseWritingSprint(remainingSprintSeconds)}><Pause className="w-3.5 h-3.5" /> Pause</Button>
+                )}
+                <Button size="sm" variant="ghost" onClick={clearWritingSprint}>End</Button>
+                <Button size="sm" variant="outline" onClick={() => { setActiveNav('manuscript'); if (!useAppStore.getState().focusMode) toggleFocusMode(); }}>Focus mode</Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-[10px] font-medium text-ink-muted">Duration
+                <select value={sprintMinutes} onChange={(event) => setSprintMinutes(Number(event.target.value))} className="mt-1 block rounded-lg border border-line bg-surface px-2.5 py-2 text-xs text-ink outline-none focus:border-accent">
+                  {[15, 25, 45, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} minutes</option>)}
+                </select>
+              </label>
+              <label className="text-[10px] font-medium text-ink-muted">Word target
+                <select value={sprintTargetWords} onChange={(event) => setSprintTargetWords(Number(event.target.value))} className="mt-1 block rounded-lg border border-line bg-surface px-2.5 py-2 text-xs text-ink outline-none focus:border-accent">
+                  {[200, 300, 500, 750].map((words) => <option key={words} value={words}>{words} words</option>)}
+                </select>
+              </label>
+              <Button size="sm" variant="primary" disabled={isStarterSample} onClick={() => {
+                setClockNow(Date.now());
+                startWritingSprint({ bookId: book.id, durationSeconds: sprintMinutes * 60, startingWords: totalWords, wordTarget: sprintTargetWords });
+              }}><Play className="w-3.5 h-3.5" /> Start sprint</Button>
+              {isStarterSample && <span className="max-w-[170px] text-[10px] text-ink-muted">Choose or create your own project to track its word target.</span>}
+              {writingSprint?.status === 'complete' && <Button size="sm" variant="ghost" onClick={clearWritingSprint}><RotateCcw className="w-3.5 h-3.5" /> Clear result</Button>}
+            </div>
+          )}
+        </div>
+      </Panel>
+
       {/* Main Analytics + Cast Row */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {/* Writing Velocity Chart */}
@@ -258,9 +382,12 @@ export const DashboardView: React.FC = () => {
               </AreaChart>
             </ResponsiveContainer>
           </div>
-          <div className="mt-2 text-[10px] text-ink-muted flex items-center justify-between gap-2">
+          <div className="mt-2 text-[10px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
             <span>{weeklyWordsAdded ? `${weeklyWordsAdded.toLocaleString()} words added this week` : 'No editor changes recorded in the last 7 days yet.'}</span>
-            <span>{weeklyActivity.reduce((sum, day) => sum + day.edits, 0)} saved edits</span>
+            <span className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1 text-brass"><Flame className="w-3 h-3" /> {writingStreak.current}-day streak · 90d best {writingStreak.best}</span>
+              <span>{weeklyActivity.reduce((sum, day) => sum + day.edits, 0)} saved edits</span>
+            </span>
           </div>
         </Panel>
 
@@ -336,6 +463,60 @@ export const DashboardView: React.FC = () => {
           </div>
         </Panel>
       </div>
+
+      {/* Read-only structural audit: point authors to links and metadata worth reviewing. */}
+      <Panel className="p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+          <div>
+            <SectionEyebrow>Read-only · no canon changes</SectionEyebrow>
+            <h3 className="mt-1 flex items-center gap-2 font-display text-2xl font-semibold text-ink">
+              <Activity className="w-5 h-5 text-accent" /> Project Health
+            </h3>
+            <p className="mt-1 text-[11px] text-ink-muted">Checks manuscript links and planning metadata. Every suggestion is yours to review.</p>
+          </div>
+          {!isStarterSample && healthFindings.length > 0 && (
+            <Badge variant={healthFindings.some((finding) => finding.severity === 'attention') ? 'brass' : 'outline'}>
+              {healthFindings.filter((finding) => finding.severity === 'attention').length} attention · {healthFindings.length} total
+            </Badge>
+          )}
+        </div>
+        {isStarterSample ? (
+          <div className="rounded-xl border border-dashed border-line p-5 text-center">
+            <p className="text-sm font-medium text-ink">Health checks are ready for your own project</p>
+            <p className="mt-1 text-xs text-ink-muted">Starter sample data is excluded so the audit reflects your story, not demo content.</p>
+            <Button className="mt-3" variant="outline" size="sm" onClick={() => setActiveNav('portfolio')}>Open your portfolio</Button>
+          </div>
+        ) : healthFindings.length === 0 ? (
+          <div className="flex items-center gap-3 rounded-xl border border-sage/25 bg-sage/5 p-4">
+            <CircleCheck className="w-5 h-5 shrink-0 text-sage" />
+            <div><p className="text-sm font-medium text-ink">No structural issues found</p><p className="text-[11px] text-ink-muted">Your chapter, cast, Codex, and timeline links look consistent.</p></div>
+          </div>
+        ) : (
+          <div className="divide-y divide-line rounded-xl border border-line">
+            {healthFindings.slice(0, 5).map((finding) => (
+              <button
+                key={finding.id}
+                type="button"
+                onClick={() => {
+                  if (finding.chapterId) selectChapter(finding.chapterId);
+                  setActiveNav(finding.destination);
+                }}
+                className="flex w-full items-start gap-3 p-3.5 text-left transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-subtle/70"
+              >
+                <span className={`mt-0.5 rounded-lg p-1.5 ${finding.severity === 'attention' ? 'bg-brass/10 text-brass' : 'bg-subtle text-ink-muted'}`}>
+                  {finding.severity === 'attention' ? <AlertTriangle className="w-3.5 h-3.5" /> : <CircleCheck className="w-3.5 h-3.5" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-semibold text-ink">{finding.title}</span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-ink-muted">{finding.detail}</span>
+                </span>
+                <ArrowRight className="mt-1 w-3.5 h-3.5 shrink-0 text-ink-muted" />
+              </button>
+            ))}
+            {healthFindings.length > 5 && <div className="px-3.5 py-2 text-[10px] text-ink-muted">Showing 5 of {healthFindings.length} findings · highest-priority items first</div>}
+          </div>
+        )}
+      </Panel>
 
       {/* Chapters Status + Upcoming Pipeline */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
