@@ -561,16 +561,14 @@ export const AIAuthorView: React.FC = () => {
     return proposedChapters.length;
   };
 
-  const clearPendingAuthorReviews = () => {
+  const clearAuthorReviewQueue = () => {
     const latest = getLatestBook();
-    const pending = (latest.aiAuthorReviewItems || []).filter((item) => item.status === 'pending');
-    if (!pending.length) return;
-    const message = `Clear ${pending.length} pending AI Author submission${pending.length === 1 ? '' : 's'}? They will be discarded without changing the book. Previously reviewed history will be kept.`;
+    const queue = latest.aiAuthorReviewItems || [];
+    if (!queue.length) return;
+    const message = `Clear all ${queue.length} AI Author queue item${queue.length === 1 ? '' : 's'}, including pending, approved, and rejected entries? This removes queue history only; changes already applied to the book will remain.`;
     if (!window.confirm(message)) return;
-    updateBook(book.id, {
-      aiAuthorReviewItems: (latest.aiAuthorReviewItems || []).filter((item) => item.status !== 'pending'),
-    });
-    pushToast(`${pending.length} pending AI Author submission${pending.length === 1 ? '' : 's'} cleared. The book was not changed.`, 'info');
+    updateBook(book.id, { aiAuthorReviewItems: [] });
+    pushToast(`Cleared ${queue.length} AI Author queue item${queue.length === 1 ? '' : 's'}. Changes already applied to the book were not undone.`, 'info');
   };
 
   const setAuthorReviewState = (itemId: string, status: 'approved' | 'rejected') => {
@@ -1225,7 +1223,7 @@ export const AIAuthorView: React.FC = () => {
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant={pendingAuthorReviews.length ? 'brass' : 'sage'}>{pendingAuthorReviews.length} pending</Badge>
-                <Button size="sm" variant="outline" onClick={clearPendingAuthorReviews} disabled={!pendingAuthorReviews.length} title={pendingAuthorReviews.length ? 'Discard all pending AI Author submissions' : 'There are no pending submissions to clear'}>
+                <Button size="sm" variant="outline" onClick={clearAuthorReviewQueue} disabled={!authorReviewItems.length} title={authorReviewItems.length ? 'Remove all queue entries, including approved and rejected history; applied changes will remain' : 'The review queue is empty'}>
                   <Trash2 className="h-3 w-3" /> Clear queue
                 </Button>
               </div>
