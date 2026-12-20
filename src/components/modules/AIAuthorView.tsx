@@ -1225,9 +1225,9 @@ export const AIAuthorView: React.FC = () => {
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant={pendingAuthorReviews.length ? 'brass' : 'sage'}>{pendingAuthorReviews.length} pending</Badge>
-                {pendingAuthorReviews.length > 0 && <Button size="sm" variant="outline" onClick={clearPendingAuthorReviews}>
-                  <Trash2 className="h-3 w-3" /> Clear pending
-                </Button>}
+                <Button size="sm" variant="outline" onClick={clearPendingAuthorReviews} disabled={!pendingAuthorReviews.length} title={pendingAuthorReviews.length ? 'Discard all pending AI Author submissions' : 'There are no pending submissions to clear'}>
+                  <Trash2 className="h-3 w-3" /> Clear queue
+                </Button>
               </div>
             </div>
             {!authorReviewItems.length && <p className="rounded-lg bg-canvas p-3 text-xs text-ink-muted">No AI Author submissions yet. Run a pass to prepare an outline or draft for review.</p>}
