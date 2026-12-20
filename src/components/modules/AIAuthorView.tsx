@@ -6,14 +6,19 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
   ClipboardCheck,
   Clock3,
+  ExternalLink,
   LoaderCircle,
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
   Settings,
+  Square,
   Trash2,
   ShieldCheck,
   Sparkles,
@@ -92,6 +97,8 @@ interface CorrectionPreview {
 type CanonEntityKind = 'character' | 'codex' | 'plot_thread' | 'story_beat' | 'metadata';
 type CanonOperation = 'create' | 'update' | 'delete';
 type CanonProposalState = 'pending' | 'applied' | 'dismissed';
+type AuthorRunStatus = 'idle' | 'running' | 'paused' | 'cancelled' | 'complete' | 'error';
+type ReviewQueueFilter = 'all' | 'pending' | 'reviewed';
 
 interface CanonProposal {
   id: string;
@@ -292,12 +299,18 @@ export const AIAuthorView: React.FC = () => {
   const pushToast = useAppStore((s) => s.pushToast);
   const setActiveNav = useAppStore((s) => s.setActiveNav);
   const stopRequested = useRef(false);
+  const stopMode = useRef<'pause' | 'cancel'>('pause');
   const authorContextConsumed = useRef(false);
 
   const [profiles, setProfiles] = useState<Record<string, AuthorProfile>>(loadProfiles);
   const profile = profiles[book.id] || DEFAULT_PROFILE;
   const [running, setRunning] = useState(false);
+  const [runStatus, setRunStatus] = useState<AuthorRunStatus>('idle');
+  const [stopRequest, setStopRequest] = useState<'pause' | 'cancel' | null>(null);
+  const [runStep, setRunStep] = useState({ current: '', completed: 0, total: 0 });
   const [progress, setProgress] = useState<string[]>([]);
+  const [reviewQueueFilter, setReviewQueueFilter] = useState<ReviewQueueFilter>('all');
+  const [expandedReviewIds, setExpandedReviewIds] = useState<string[]>([]);
   const [report, setReport] = useState('');
   const [requiredInput, setRequiredInput] = useState<string[]>([]);
   const [lastRunAt, setLastRunAt] = useState('');
@@ -334,6 +347,9 @@ export const AIAuthorView: React.FC = () => {
   const plannedCount = book.chapters.filter((chapter) => chapter.synopsis.trim()).length;
   const authorReviewItems = book.aiAuthorReviewItems || [];
   const pendingAuthorReviews = authorReviewItems.filter((item) => item.status === 'pending');
+  const reviewedAuthorItems = authorReviewItems.filter((item) => item.status !== 'pending');
+  const visibleAuthorReviewItems = authorReviewItems.filter((item) => reviewQueueFilter === 'all'
+    || (reviewQueueFilter === 'pending' ? item.status === 'pending' : item.status !== 'pending'));
   const pendingOutlineReview = pendingAuthorReviews.some((item) => item.kind === 'outline');
   const draftedCount = book.chapters.filter((chapter) => countWords(chapter.content) >= Math.max(250, chapter.targetWords * 0.72)).length;
   const targetChapterCount = Math.max(1, Math.ceil(book.targetTotalWords / 3200));
@@ -593,7 +609,7 @@ export const AIAuthorView: React.FC = () => {
       const afterApply = getLatestBook();
       updateBook(book.id, {
         aiAuthorReviewItems: (afterApply.aiAuthorReviewItems || []).map((review) => review.id === itemId
-          ? { ...review, status, reviewedAt: new Date().toISOString(), draftText: undefined, proposedChapters: undefined }
+          ? { ...review, status, reviewedAt: new Date().toISOString() }
           : review),
         aiHistory: item.aiRunId && status === 'approved'
           ? afterApply.aiHistory.map((run) => run.id === item.aiRunId ? { ...run, applied: true } : run)
@@ -992,6 +1008,8 @@ export const AIAuthorView: React.FC = () => {
     setAuditError('');
   };
 
+  const getRequestedStopMode = () => stopMode.current as 'pause' | 'cancel';
+
   const runAuthoringPass = async () => {
     if (running) return;
     const startBook = getLatestBook();
@@ -1011,7 +1029,11 @@ export const AIAuthorView: React.FC = () => {
     }
 
     stopRequested.current = false;
+    stopMode.current = 'pause';
+    setStopRequest(null);
     setRunning(true);
+    setRunStatus('running');
+    setRunStep({ current: 'Reviewing book context and choosing the next safe action', completed: 0, total: 0 });
     setProgress([]);
     setReport('AI Author is reviewing the manuscript, story plan, cast, and Codex before choosing the next safe actions.');
     setRequiredInput([]);
@@ -1033,13 +1055,22 @@ export const AIAuthorView: React.FC = () => {
       else if (!hasWorkToDraft && currentBook.chapters.length < targetChapters) planMode = 'continue';
 
       if (planMode) {
+        setRunStep({ current: planMode === 'fill' ? 'Completing missing chapter plans' : planMode === 'continue' ? 'Planning the next story arc' : 'Building the initial outline', completed: 0, total: 1 });
         addProgress(planMode === 'fill' ? 'Completing missing chapter plans without changing existing text…' : planMode === 'continue' ? 'Planning the next story arc after the drafted chapters…' : 'Building the initial chapter outline from your book brief…');
         const planningPrompt = buildPlanningPrompt(currentBook, profile.brief, planMode);
         const plan = await requestPlan(planningPrompt);
-        if (stopRequested.current) return;
+        if (stopRequested.current) {
+          setRunStatus(getRequestedStopMode() === 'cancel' ? 'cancelled' : 'paused');
+          setRunStep({ current: getRequestedStopMode() === 'cancel' ? 'Cancelled; generated result discarded' : 'Paused; generated result discarded', completed: 0, total: 1 });
+          setReport(getRequestedStopMode() === 'cancel' ? 'AI Author cancelled after the current request. Its unfinished result was discarded; existing queue items and manuscript text are unchanged.' : 'AI Author paused after the current request. Its unfinished result was discarded; existing queue items and manuscript text are unchanged.');
+          setLastRunAt(new Date().toISOString());
+          return;
+        }
         const questions = Array.isArray(plan.requiredInput) ? plan.requiredInput.map((item) => String(item).trim()).filter(Boolean) : [];
         if (questions.length) {
           setRequiredInput(questions);
+          setRunStatus('paused');
+          setRunStep({ current: 'Waiting for author input', completed: 0, total: 1 });
           setReport(plan.assessment || 'The AI Author needs a few decisions before it can continue. Answer the questions below in the Author Brief, then resume.');
           return;
         }
@@ -1047,10 +1078,18 @@ export const AIAuthorView: React.FC = () => {
         const planCount = queueOutlineForReview(plan, planMode, 'gemini', aiSettings.geminiModel, aiRunId);
         setReport(`${planCount} chapter plan${planCount === 1 ? '' : 's'} queued for review. Approve the outline below before AI Author drafts from it.`);
         addProgress(`${planCount} chapter plan${planCount === 1 ? '' : 's'} waiting for review.`);
+        setRunStep({ current: 'Outline ready for your review', completed: 1, total: 1 });
+        setRunStatus('complete');
+        setLastRunAt(new Date().toISOString());
         return;
       }
 
-      for (let index = 0; index < profile.chaptersPerPass; index += 1) {
+      const draftableChapterCount = currentBook.chapters.filter((chapter) => chapter.synopsis.trim()
+        && countWords(chapter.content) < Math.max(250, chapter.targetWords * 0.72)
+        && !(currentBook.aiAuthorReviewItems || []).some((item) => item.status === 'pending' && item.kind === 'chapter_draft' && item.chapterId === chapter.id)).length;
+      const plannedDraftCount = Math.min(profile.chaptersPerPass, draftableChapterCount);
+      setRunStep({ current: plannedDraftCount ? 'Preparing planned chapter drafts' : 'No eligible chapter drafts in this pass', completed: 0, total: plannedDraftCount });
+      for (let index = 0; index < plannedDraftCount; index += 1) {
         if (stopRequested.current) break;
         currentBook = getLatestBook();
         const nextChapter = currentBook.chapters.find((chapter) => {
@@ -1062,6 +1101,7 @@ export const AIAuthorView: React.FC = () => {
         if (!nextChapter) break;
         const existingWords = countWords(nextChapter.content);
         const remainingWords = Math.max(500, nextChapter.targetWords - existingWords);
+        setRunStep({ current: `${existingWords ? 'Continuing' : 'Drafting'} Chapter ${nextChapter.number}: ${nextChapter.title}`, completed: index, total: plannedDraftCount });
         addProgress(`${existingWords ? 'Continuing' : 'Drafting'} Chapter ${nextChapter.number}: ${nextChapter.title}…`);
         const prompt = [
           `Write the next complete chapter draft for “${currentBook.title}”, using its established manuscript and story canon as your primary authority.`,
@@ -1115,6 +1155,7 @@ export const AIAuthorView: React.FC = () => {
         };
         updateBook(book.id, { aiAuthorReviewItems: [...(latestAfterGeneration.aiAuthorReviewItems || []), review] });
         addProgress(`${countWords(cleanDraft).toLocaleString()} words for Chapter ${nextChapter.number} queued for review.`);
+        setRunStep({ current: `Chapter ${nextChapter.number} draft ready for review`, completed: index + 1, total: plannedDraftCount });
       }
 
       if (!stopRequested.current) {
@@ -1124,6 +1165,8 @@ export const AIAuthorView: React.FC = () => {
           && countWords(chapter.content) < Math.max(250, chapter.targetWords * 0.72)
           && !pendingReviews.some((item) => item.kind === 'chapter_draft' && item.chapterId === chapter.id));
         const total = finalBook.chapters.reduce((sum, chapter) => sum + countWords(chapter.content), 0);
+        setRunStatus('complete');
+        setRunStep((current) => ({ ...current, current: 'Pass complete' }));
         setReport(pendingReviews.length
           ? `Pass complete. ${pendingReviews.length} AI Author change${pendingReviews.length === 1 ? '' : 's'} are waiting for your review; nothing has been added to the manuscript yet.`
           : next
@@ -1132,13 +1175,23 @@ export const AIAuthorView: React.FC = () => {
               ? `The manuscript has reached its ${finalBook.targetTotalWords.toLocaleString()}-word target. Review the draft and tell AI Author what to revise next.`
               : 'Pass complete. All currently planned chapters are drafted; AI Author will plan the next story arc on the next pass.');
       } else {
-        setReport('AI Author paused. Any completed plans or chapter drafts remain in the review queue; the manuscript is unchanged until approval.');
+        const wasCancelled = getRequestedStopMode() === 'cancel';
+        setRunStatus(wasCancelled ? 'cancelled' : 'paused');
+        setRunStep((current) => ({ ...current, current: wasCancelled ? 'Cancelled' : 'Paused' }));
+        setReport(wasCancelled
+          ? 'AI Author cancelled after the current request. Completed queue items remain available; the current unfinished result was discarded.'
+          : 'AI Author paused after the current request. Completed queue items remain available; the current unfinished result was discarded.');
       }
       setLastRunAt(new Date().toISOString());
     } catch (error) {
+      setRunStatus('error');
+      setRunStep((current) => ({ ...current, current: 'Run failed; retry is available' }));
       setReport(error instanceof Error ? error.message : 'AI Author stopped because an unexpected error occurred.');
+      setLastRunAt(new Date().toISOString());
     } finally {
       setRunning(false);
+      if (stopRequested.current) updateProfile({ enabled: false });
+      setStopRequest(null);
     }
   };
 
@@ -1151,10 +1204,25 @@ export const AIAuthorView: React.FC = () => {
     await runAuthoringPass();
   };
 
-  const handlePause = () => {
+  const requestRunStop = (mode: 'pause' | 'cancel') => {
+    if (!running) return;
     stopRequested.current = true;
-    updateProfile({ enabled: false });
-    setReport('Pause requested. AI Author will finish the current request but will not save its output or start another chapter.');
+    stopMode.current = mode;
+    setStopRequest(mode);
+    setReport(mode === 'cancel'
+      ? 'Cancellation requested. The current provider request cannot be interrupted, but its unfinished result will be discarded when it returns.'
+      : 'Pause requested. The current provider request cannot be interrupted, but its unfinished result will be discarded when it returns.');
+  };
+
+  const openChapterInBinder = (chapterId: string) => {
+    selectChapter(chapterId);
+    setActiveNav('manuscript');
+  };
+
+  const toggleReviewExpanded = (itemId: string) => {
+    setExpandedReviewIds((current) => current.includes(itemId)
+      ? current.filter((id) => id !== itemId)
+      : [...current, itemId]);
   };
 
   return (
@@ -1165,7 +1233,7 @@ export const AIAuthorView: React.FC = () => {
           <h1 className="mt-1 flex items-center gap-3 font-display text-4xl font-semibold text-ink"><Bot className="h-8 w-8 text-accent" /> AI Author</h1>
           <p className="mt-2 text-sm leading-relaxed text-ink-secondary">Give the author a brief, activate it, and let it develop the outline and write forward from your book’s existing canon. It will pause and tell you when a decision or setup is genuinely required.</p>
         </div>
-        <Badge variant={profile.enabled ? 'sage' : 'outline'}><span className={`h-2 w-2 rounded-full ${profile.enabled ? 'bg-sage' : 'bg-ink-muted'}`} />{profile.enabled ? 'AI Author Active' : 'Paused'}</Badge>
+        <Badge variant={runStatus === 'error' ? 'danger' : running ? 'sage' : 'outline'}><span className={`h-2 w-2 rounded-full ${runStatus === 'error' ? 'bg-danger' : running ? 'bg-sage animate-pulse' : 'bg-ink-muted'}`} />{running ? 'AI Author Running' : runStatus === 'paused' ? 'Paused' : runStatus === 'cancelled' ? 'Cancelled' : runStatus === 'error' ? 'Needs retry' : profile.enabled ? 'Ready for next pass' : 'Inactive'}</Badge>
       </header>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
@@ -1207,16 +1275,20 @@ export const AIAuthorView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2">
               {!profile.enabled ? (
                 <Button size="md" variant="primary" onClick={() => void handleActivate()} disabled={running || !profile.authorized}>
-                  <Play className="h-4 w-4" /> Activate & Run First Pass
+                  {runStatus === 'paused' || runStatus === 'cancelled' || runStatus === 'error' ? <RotateCcw className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                  {runStatus === 'paused' ? 'Resume authoring' : runStatus === 'error' ? 'Retry last pass' : runStatus === 'cancelled' ? 'Run again' : 'Activate & Run First Pass'}
                 </Button>
               ) : (
                 <>
-                  <Button size="md" variant="primary" onClick={() => void runAuthoringPass()} disabled={running}>
-                    {running ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                    {running ? 'Authoring…' : 'Run Next Pass'}
+                  <Button size="md" variant="primary" onClick={() => void runAuthoringPass()} disabled={running || !profile.authorized}>
+                    {running ? <LoaderCircle className="h-4 w-4 animate-spin" /> : runStatus === 'error' ? <RotateCcw className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+                    {running ? 'Authoring…' : runStatus === 'paused' ? 'Resume authoring' : runStatus === 'error' ? 'Retry last pass' : 'Run Next Pass'}
                   </Button>
-                  <Button size="md" variant="outline" onClick={handlePause} disabled={!running}>
-                    <Pause className="h-4 w-4" /> Pause
+                  <Button size="md" variant="outline" onClick={() => requestRunStop('pause')} disabled={!running || Boolean(stopRequest)}>
+                    <Pause className="h-4 w-4" /> {stopRequest === 'pause' ? 'Pausing…' : 'Pause'}
+                  </Button>
+                  <Button size="md" variant="danger" onClick={() => requestRunStop('cancel')} disabled={!running || Boolean(stopRequest)}>
+                    <Square className="h-3.5 w-3.5" /> {stopRequest === 'cancel' ? 'Cancelling…' : 'Cancel run'}
                   </Button>
                   {!running && <button onClick={() => updateProfile({ enabled: false })} className="px-2 py-2 text-xs text-ink-muted hover:text-ink">Deactivate</button>}
                 </>
@@ -1251,11 +1323,27 @@ export const AIAuthorView: React.FC = () => {
               <div className="rounded-xl bg-canvas p-3"><div className="text-[10px] uppercase tracking-wide text-ink-muted">Planned</div><div className="mt-1 text-lg font-semibold text-ink">{plannedCount}</div><div className="text-[10px] text-ink-muted">chapters</div></div>
               <div className="rounded-xl bg-canvas p-3"><div className="text-[10px] uppercase tracking-wide text-ink-muted">Drafted</div><div className="mt-1 text-lg font-semibold text-ink">{draftedCount}</div><div className="text-[10px] text-ink-muted">of ~{targetChapterCount}</div></div>
             </div>
+            {(running || runStatus !== 'idle' || progress.length > 0) && <div className="rounded-xl border border-line bg-subtle/60 p-3" role="status" aria-live="polite">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">Pass progress</div>
+                <Badge variant={running ? 'accent' : runStatus === 'error' ? 'danger' : runStatus === 'complete' ? 'sage' : 'outline'}>{running ? 'In progress' : runStatus}</Badge>
+              </div>
+              <p className="mt-1 text-xs font-medium text-ink">{runStep.current || 'Ready for a pass'}</p>
+              {runStep.total > 0 && <>
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-label="Authoring pass progress" aria-valuemin={0} aria-valuemax={runStep.total} aria-valuenow={Math.min(runStep.completed, runStep.total)}>
+                  <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${Math.min(100, Math.round((runStep.completed / runStep.total) * 100))}%` }} />
+                </div>
+                <div className="mt-1 flex justify-between text-[10px] text-ink-muted"><span>{runStep.completed} of {runStep.total} steps complete</span><span>{Math.max(0, runStep.total - runStep.completed)} remaining</span></div>
+              </>}
+              {stopRequest && <p className="mt-1 text-[10px] text-brass">{stopRequest === 'cancel' ? 'Cancellation' : 'Pause'} requested; waiting for the current AI request to finish.</p>}
+            </div>}
             <div className="space-y-2">
               {book.chapters.slice(0, 8).map((chapter) => {
                 const words = countWords(chapter.content);
                 const done = words >= Math.max(250, chapter.targetWords * 0.72);
-                return <div key={chapter.id} className="flex items-center gap-2 text-xs"><CheckCircle2 className={`h-3.5 w-3.5 shrink-0 ${done ? 'text-sage' : chapter.synopsis ? 'text-brass' : 'text-ink-muted'}`} /><span className="min-w-0 flex-1 truncate text-ink-secondary">Ch. {chapter.number}: {chapter.title}</span><span className="text-[10px] text-ink-muted">{done ? 'Drafted' : chapter.synopsis ? `${words} words` : 'Needs outline'}</span></div>;
+                const pendingDraft = pendingAuthorReviews.some((item) => item.kind === 'chapter_draft' && item.chapterId === chapter.id);
+                const chapterState = pendingDraft ? 'Draft ready to review' : done ? 'Drafted' : chapter.synopsis ? `${words} words · in progress` : 'Needs outline';
+                return <button key={chapter.id} onClick={() => openChapterInBinder(chapter.id)} className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs hover:bg-subtle" title={`Open Chapter ${chapter.number} in Manuscript Binder`}><CheckCircle2 className={`h-3.5 w-3.5 shrink-0 ${done ? 'text-sage' : pendingDraft ? 'text-accent' : chapter.synopsis ? 'text-brass' : 'text-ink-muted'}`} /><span className="min-w-0 flex-1 truncate text-ink-secondary">Ch. {chapter.number}: {chapter.title}</span><span className={`text-[10px] ${pendingDraft ? 'font-medium text-accent' : 'text-ink-muted'}`}>{chapterState}</span><ExternalLink className="h-3 w-3 shrink-0 text-ink-muted" /></button>;
               })}
               {book.chapters.length > 8 && <div className="text-[10px] text-ink-muted">+ {book.chapters.length - 8} more chapters</div>}
               {!book.chapters.length && <p className="text-xs text-ink-muted">The first authoring pass will plan chapters from your brief.</p>}
@@ -1277,9 +1365,19 @@ export const AIAuthorView: React.FC = () => {
                 </Button>
               </div>
             </div>
+            {!!authorReviewItems.length && <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+              <div className="flex gap-1 rounded-lg bg-subtle p-1" role="group" aria-label="Filter author review queue">
+                {([['all', 'All', authorReviewItems.length], ['pending', 'Pending', pendingAuthorReviews.length], ['reviewed', 'Reviewed', reviewedAuthorItems.length]] as const).map(([filter, label, count]) => <button key={filter} onClick={() => setReviewQueueFilter(filter)} aria-pressed={reviewQueueFilter === filter} className={`rounded-md px-2.5 py-1 text-[10px] font-medium ${reviewQueueFilter === filter ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'}`}>{label} <span className="opacity-70">{count}</span></button>)}
+              </div>
+              <div className="ml-auto flex gap-1.5">
+                {pendingAuthorReviews.length > 0 && <Button size="sm" variant="ghost" onClick={() => setExpandedReviewIds(pendingAuthorReviews.map((item) => item.id))}>Open pending</Button>}
+                {expandedReviewIds.length > 0 && <Button size="sm" variant="ghost" onClick={() => setExpandedReviewIds([])}>Close all</Button>}
+              </div>
+            </div>}
             {!authorReviewItems.length && <p className="rounded-lg bg-canvas p-3 text-xs text-ink-muted">No AI Author submissions yet. Run a pass to prepare an outline or draft for review.</p>}
+            {authorReviewItems.length > 0 && !visibleAuthorReviewItems.length && <p className="rounded-lg bg-canvas p-3 text-xs text-ink-muted">No {reviewQueueFilter} queue items.</p>}
             <div className="space-y-2">
-              {authorReviewItems.slice().reverse().map((item) => (
+              {visibleAuthorReviewItems.slice().reverse().map((item) => (
                 <div key={item.id} className={`rounded-xl border p-3 ${item.status === 'pending' ? 'border-line bg-canvas' : 'border-line/60 bg-subtle/50 opacity-80'}`}>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs font-semibold text-ink">{item.title}</span>
@@ -1289,18 +1387,24 @@ export const AIAuthorView: React.FC = () => {
                   </div>
                   <p className="mt-1 text-[10px] leading-relaxed text-ink-secondary">{item.summary}</p>
                   <div className="mt-1 text-[9px] text-ink-muted">{new Date(item.createdAt).toLocaleString()}{item.provider ? ` · ${item.provider}` : ''}{item.model ? ` · ${item.model}` : ''}</div>
-                  {item.status === 'pending' && <details className="mt-2">
-                    <summary className="cursor-pointer text-[10px] font-medium text-accent">Review full proposal</summary>
-                    {item.kind === 'outline' ? (
-                      <div className="mt-2 space-y-2">
-                        {item.proposedChapters?.map((chapter) => <div key={`${item.id}-${chapter.number}`} className="rounded-lg bg-subtle/70 p-2.5">
-                          <div className="text-[11px] font-semibold text-ink">Chapter {chapter.number}: {chapter.title}</div>
-                          <p className="mt-1 whitespace-pre-wrap text-[10px] leading-relaxed text-ink-secondary">{chapter.synopsis}</p>
-                          <div className="mt-1 text-[9px] text-ink-muted">{chapter.timelineLabel || 'Unscheduled'} · {chapter.targetWords || 3200} target words</div>
-                        </div>)}
-                      </div>
-                    ) : <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-subtle/70 p-3 text-[10px] leading-relaxed text-ink-secondary">{item.draftText}</pre>}
-                  </details>}
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="ghost" aria-expanded={expandedReviewIds.includes(item.id)} onClick={() => toggleReviewExpanded(item.id)}>
+                      {expandedReviewIds.includes(item.id) ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                      {expandedReviewIds.includes(item.id) ? 'Hide full result' : 'Open full result'}
+                    </Button>
+                    {item.kind === 'chapter_draft' && item.chapterId && <Button size="sm" variant="ghost" onClick={() => openChapterInBinder(item.chapterId!)}><ExternalLink className="h-3 w-3" /> Open target chapter</Button>}
+                    {item.status !== 'pending' && item.reviewedAt && <span className="text-[9px] text-ink-muted">Reviewed {new Date(item.reviewedAt).toLocaleString()}</span>}
+                  </div>
+                  {expandedReviewIds.includes(item.id) && (item.kind === 'outline' ? (
+                    <div className="mt-2 space-y-2">
+                      {item.proposedChapters?.map((chapter) => <div key={`${item.id}-${chapter.number}`} className="rounded-lg bg-subtle/70 p-2.5">
+                        <div className="text-[11px] font-semibold text-ink">Chapter {chapter.number}: {chapter.title}</div>
+                        <p className="mt-1 whitespace-pre-wrap text-[10px] leading-relaxed text-ink-secondary">{chapter.synopsis}</p>
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[9px] text-ink-muted"><span>{chapter.timelineLabel || 'Unscheduled'} · {chapter.targetWords || 3200} target words</span><span>Tension {chapter.tensionScore ?? '—'}/10</span></div>
+                      </div>)}
+                      {!item.proposedChapters?.length && <p className="rounded-lg bg-subtle/70 p-2.5 text-[10px] text-ink-muted">Outline details are not available for this legacy queue item.</p>}
+                    </div>
+                  ) : item.draftText ? <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-subtle/70 p-3 text-[10px] leading-relaxed text-ink-secondary">{item.draftText}</pre> : <p className="mt-2 rounded-lg bg-subtle/70 p-2.5 text-[10px] text-ink-muted">Draft text is not available for this legacy queue item. Open its chapter in the Manuscript Binder to inspect saved prose.</p>)}
                   {item.status === 'pending' && <div className="mt-2 flex flex-wrap gap-1.5">
                     <Button size="sm" variant="primary" onClick={() => setAuthorReviewState(item.id, 'approved')}><Check className="h-3 w-3" /> {item.kind === 'outline' ? 'Approve & add outline' : 'Approve & push to manuscript'}</Button>
                     <Button size="sm" variant="ghost" onClick={() => setAuthorReviewState(item.id, 'rejected')}><X className="h-3 w-3" /> Reject</Button>
