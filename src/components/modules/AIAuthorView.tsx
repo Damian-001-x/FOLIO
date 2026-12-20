@@ -866,7 +866,7 @@ export const AIAuthorView: React.FC = () => {
     }
   };
 
-  const prepareCorrection = async (action?: AuthorSuggestedAction) => {
+  const prepareCorrection = async (action?: AuthorSuggestedAction, autoSelectPassage = false) => {
     const latest = getLatestBook();
     const chapter = (action?.chapterNumber ? latest.chapters.find((item) => item.number === action.chapterNumber) : undefined)
       || latest.chapters.find((item) => item.id === correctionChapterId);
@@ -875,21 +875,22 @@ export const AIAuthorView: React.FC = () => {
       return;
     }
     const excerpt = correctionExcerpt.trim();
-    const instruction = (correctionInstruction || (action ? `${action.title}. ${action.description}` : '')).trim();
+    const instruction = (action ? `${action.title}. ${action.description}` : correctionInstruction).trim();
+    const resolveSuggestedAction = Boolean(action && (autoSelectPassage || !excerpt));
     if (!instruction) {
       setAuditError('Enter what should be corrected, or choose a suggested action.');
       return;
     }
-    if (!excerpt) {
+    if (!resolveSuggestedAction && !excerpt) {
       setAuditError('Paste the exact passage to correct. AI Author will change only that passage.');
       return;
     }
-    if (excerpt.length > 1800) {
+    if (!resolveSuggestedAction && excerpt.length > 1800) {
       setAuditError('Keep the selected passage under 1,800 characters for a focused, reviewable correction.');
       return;
     }
-    const occurrences = chapter.content.split(excerpt).length - 1;
-    if (occurrences !== 1) {
+    if (!resolveSuggestedAction && chapter.content.split(excerpt).length - 1 !== 1) {
+      const occurrences = chapter.content.split(excerpt).length - 1;
       setAuditError(occurrences === 0
         ? 'That exact passage is not in the selected chapter. Copy it from the current manuscript and try again.'
         : 'That passage appears more than once. Include a little more surrounding text so the target is unique.');
@@ -901,18 +902,35 @@ export const AIAuthorView: React.FC = () => {
     setCorrectionPreview(null);
     try {
       const provider = proseProvider;
-      const prompt = [
-        `Correct only this exact passage from Chapter ${chapter.number}, “${chapter.title}”.`,
-        `EDITORIAL ACTION: ${instruction}`,
-        'Preserve the established POV, tense, voice, facts, character intent, and all unaffected meaning. Keep the correction focused; do not add a preface, explanation, markdown, quotation marks, or rewrite the full chapter. Return only the revised passage.',
-        `EXACT PASSAGE TO REVISE:\n${excerpt}`,
-        `NEARBY CONTEXT FOR CONTINUITY (do not reproduce outside the passage):\n${chapter.content.slice(Math.max(0, chapter.content.indexOf(excerpt) - 320), chapter.content.indexOf(excerpt))}\n[PASSAGE]\n${chapter.content.slice(chapter.content.indexOf(excerpt) + excerpt.length, chapter.content.indexOf(excerpt) + excerpt.length + 320)}`,
-      ].join('\n\n');
+      const prompt = resolveSuggestedAction
+        ? [
+          `Resolve this suggested editorial action in Chapter ${chapter.number}, “${chapter.title}”, by proposing one focused passage-level correction.`,
+          `EDITORIAL ACTION: ${instruction}`,
+          'Choose one exact, contiguous excerpt from the chapter that can directly address the action. Return strict JSON only: {"original":"exact verbatim excerpt from the chapter, at most 1,800 characters","revised":"the corrected passage"}. The original must be copied exactly and must occur exactly once in the chapter. Preserve POV, tense, voice, canon, character intent, and unaffected meaning. Do not rewrite the whole chapter. If this chapter has no suitable passage or the action cannot be resolved with a prose edit, return {"original":"","revised":"","reason":"why no safe targeted correction is possible"}.',
+          `CHAPTER TEXT:\n${chapter.content}`,
+        ].join('\n\n')
+        : [
+          `Correct only this exact passage from Chapter ${chapter.number}, “${chapter.title}”.`,
+          `EDITORIAL ACTION: ${instruction}`,
+          'Preserve the established POV, tense, voice, facts, character intent, and all unaffected meaning. Keep the correction focused; do not add a preface, explanation, markdown, quotation marks, or rewrite the full chapter. Return only the revised passage.',
+          `EXACT PASSAGE TO REVISE:\n${excerpt}`,
+          `NEARBY CONTEXT FOR CONTINUITY (do not reproduce outside the passage):\n${chapter.content.slice(Math.max(0, chapter.content.indexOf(excerpt) - 320), chapter.content.indexOf(excerpt))}\n[PASSAGE]\n${chapter.content.slice(chapter.content.indexOf(excerpt) + excerpt.length, chapter.content.indexOf(excerpt) + excerpt.length + 320)}`,
+        ].join('\n\n');
       const result = await runAITask({ role: 'line_editor', prompt, book: latest, chapter, settings: aiSettings, forceProvider: provider });
       if (!result.isLiveApi) throw new Error('A live writing model is required to prepare a correction. Check the provider in AI Settings.');
-      const revised = result.text.trim().replace(/^```(?:\w+)?\s*|\s*```$/g, '');
-      if (!revised || revised === excerpt) throw new Error('The model did not produce a changed passage. Adjust the instruction and try again.');
-      setCorrectionPreview({ chapterId: chapter.id, actionId: action?.id, instruction, original: excerpt, revised, provider: result.providerUsed, model: result.modelUsed });
+      let original = excerpt;
+      let revised = '';
+      if (resolveSuggestedAction) {
+        const parsed = parseAuthorJson(result.text);
+        original = typeof parsed?.original === 'string' ? parsed.original : '';
+        revised = typeof parsed?.revised === 'string' ? parsed.revised : '';
+        if (!original || !revised) throw new Error(parsed?.reason || 'AI Author could not find a safe, targeted passage for this action. Choose a specific chapter or refine the action.');
+        if (original.length > 1800 || chapter.content.split(original).length - 1 !== 1) throw new Error('AI Author did not return one exact, unique passage from this chapter. Nothing was changed; try again.');
+      } else {
+        revised = result.text.trim().replace(/^```(?:\w+)?\s*|\s*```$/g, '');
+      }
+      if (!revised || revised === original) throw new Error('The model did not produce a changed passage. Adjust the instruction and try again.');
+      setCorrectionPreview({ chapterId: chapter.id, actionId: action?.id, instruction, original, revised, provider: result.providerUsed, model: result.modelUsed });
       addAIRun({ provider: result.providerUsed, model: result.modelUsed, role: 'line_editor', chapterId: chapter.id, prompt, output: revised, applied: false });
     } catch (error) {
       setAuditError(error instanceof Error ? error.message : 'Could not prepare the correction.');
@@ -1367,7 +1385,7 @@ export const AIAuthorView: React.FC = () => {
               <div>
                 <SectionEyebrow>Next Steps</SectionEyebrow>
                 <h2 className="mt-1 font-display text-xl font-semibold text-ink">Suggested actions</h2>
-                <p className="mt-1 text-[11px] text-ink-muted">Recommendations stay in your control: apply one to your brief, open its chapter, or prepare a focused correction.</p>
+                <p className="mt-1 text-[11px] text-ink-muted">Resolve an action to generate a focused chapter fix. Review the proposed passage and accept it before it is saved.</p>
               </div>
               <div className="flex items-center gap-2">
                 {audit && <Badge variant={openActions.length ? 'brass' : 'sage'}>{openActions.length} open</Badge>}
@@ -1397,13 +1415,14 @@ export const AIAuthorView: React.FC = () => {
                           updateActionState(action.id, 'done');
                           pushToast('Suggestion added to the author direction and marked done.', 'success');
                         }}><Check className="h-3 w-3" /> Add to direction</Button>
-                        <Button size="sm" variant="outline" onClick={() => {
+                        <Button size="sm" variant="outline" disabled={correctionRunning} onClick={() => {
                           setSelectedActionId(action.id);
                           setCorrectionInstruction(`${action.title}. ${action.description}`);
                           setCorrectionExcerpt('');
                           setCorrectionPreview(null);
                           if (actionChapter) setCorrectionChapterId(actionChapter.id);
-                        }}><Wand2 className="h-3 w-3" /> Prepare correction</Button>
+                          void prepareCorrection(action, true);
+                        }}><Wand2 className="h-3 w-3" /> {correctionRunning && selectedActionId === action.id ? 'Resolving…' : 'Resolve with AI'}</Button>
                         <button title="Mark done" onClick={() => updateActionState(action.id, 'done')} className="rounded-md p-1.5 text-sage hover:bg-sage-soft"><Check className="h-3.5 w-3.5" /></button>
                         <button title="Dismiss" onClick={() => updateActionState(action.id, 'dismissed')} className="rounded-md p-1.5 text-ink-muted hover:bg-subtle"><X className="h-3.5 w-3.5" /></button>
                       </div>
